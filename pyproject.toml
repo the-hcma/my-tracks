@@ -27,7 +27,7 @@ dependencies = [
     "pyopenssl>=26.4.0",
     "ujson>=6.1.0",
     "charset-normalizer>=3.5.2",
-    "filelock>=4.2.12",
+    "filelock>=4.3.0",
     "librt>=0.17.0",
     "packaging==26.3",
     "platformdirs>=4.14.8",
