@@ -194,7 +194,7 @@ wheels = [
 
 [[package]]
 name = "autobahn"
-version = "26.11.1"
+version = "26.11.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cbor2" },
@@ -205,15 +205,15 @@ dependencies = [
     { name = "txaio" },
     { name = "ujson" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/08/15/694ed91f8f28d8c74b424a8a80208d4f221c12ae5d2fbee4d5041cdf1d0d/autobahn-26.11.1.tar.gz", hash = "sha256:1a081ca27ad5a0a04d3c7ca07b2caa6d324b8004383e36ae6eede1d5053e23b0", size = 14334101, upload-time = "2026-11-04T02:43:25.026Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/48/ed/60f8f640591e62f4adf3441a950e917a4700a9703b24be287b8d9713b713/autobahn-26.11.2.tar.gz", hash = "sha256:01565594de3e1d1aaec7145ef7d6d67ec1c1f51412f6aa426e33f8b787b17bef", size = 14383351, upload-time = "2026-11-25T20:21:45.538Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/1b/e9/64180047377d45b9427e1f7978240de2e374f12fffe3b0fdcdd61cbfbc51/autobahn-26.11.1-cp314-cp314-macosx_15_0_arm64.whl", hash = "sha256:59d2356f68773d42cdc5ff998dcc24a2541c6670ddcd046f07973ab657a4e4f4", size = 2021428, upload-time = "2026-11-04T02:43:06.392Z" },
-    { url = "https://files.pythonhosted.org/packages/a0/46/a86efaba2fb63b350e751cd2c97c462c796a93c7e9be6a44055125faba32/autobahn-26.11.1-cp314-cp314-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:2f8d767a2505072a0781f415461d4acc89767b9f0bc2f86cf2945d371e175379", size = 2116770, upload-time = "2026-11-04T02:43:07.96Z" },
-    { url = "https://files.pythonhosted.org/packages/95/97/d700bf925f97fd7f1b35d5abd16f0f09949df9ad746eba179d7dd05731f7/autobahn-26.11.1-cp314-cp314-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:d52950ba232c05aa3650ba161442ad90e505ad2827576b67e7e182584732e7b9", size = 2288758, upload-time = "2026-11-04T02:43:09.507Z" },
-    { url = "https://files.pythonhosted.org/packages/b1/78/4c1d1b47ae3310bee9010a72e257ab0f2dbd6acf3986e4a71af2986a40c6/autobahn-26.11.1-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:c04fa9b8e0737cdaa927585603026e2a7af170ad2c82f8ef35c82687ed000562", size = 3211922, upload-time = "2026-11-04T02:43:11.024Z" },
-    { url = "https://files.pythonhosted.org/packages/28/74/6e055799c98cbddc56212c294b4e2bff0e0d45ca4ce9470d076691f1fb41/autobahn-26.11.1-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:517487fd5656ae3cc78de86b466238097e8da56ad8fcb29be68ba2c969454b37", size = 3439330, upload-time = "2026-11-04T02:43:12.8Z" },
-    { url = "https://files.pythonhosted.org/packages/0e/78/7d35414bf2dfbcbdb63aa878125d1e9ef7ac8d0294ea13c68fe7186a7b92/autobahn-26.11.1-cp314-cp314-win_amd64.whl", hash = "sha256:a616f4b6ac1297aad3e9f7e16e97439dbe9a1d38440d5a0e9f5c866676c7c8d4", size = 2241150, upload-time = "2026-11-04T02:43:14.395Z" },
-    { url = "https://files.pythonhosted.org/packages/1a/5e/090e2f53c44de03af4b78ff736133f32571d6d3621687a4f5bb009a5278f/autobahn-26.11.1-cp314-cp314-win_arm64.whl", hash = "sha256:e6eb6e0c70eaf3d1977ee100c8621d41f75d54f2a1764827c8a30bfde04c2c4c", size = 2130019, upload-time = "2026-11-04T02:43:15.994Z" },
+    { url = "https://files.pythonhosted.org/packages/94/2a/559d13bd9e8740f3c3c8389f959774e20d292ed669583c720a5173e7c514/autobahn-26.11.2-cp314-cp314-macosx_15_0_arm64.whl", hash = "sha256:a3d74d5343fffe848d54004a1be47b61513d1fb17e45a4a4754ad35bbffd961e", size = 2034489, upload-time = "2026-11-25T20:21:28.308Z" },
+    { url = "https://files.pythonhosted.org/packages/14/92/f5bd5077fa2f6facdd8b7ad035841ff33598033e2281bcd89e40eac83ec0/autobahn-26.11.2-cp314-cp314-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:d049573c3ff8a772fe6c943bc4987a1f3499900ecd44343a6e2b65f0fce2f5a4", size = 2129839, upload-time = "2026-11-25T20:21:30.244Z" },
+    { url = "https://files.pythonhosted.org/packages/6e/0a/97432635cfb40b72bf819face9e5fc076b952fa7f39c4097e73f43a8c93a/autobahn-26.11.2-cp314-cp314-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:cc4b9f863aa518a83ac978c25e3ed9ddebdce48210d587f01a351a94cc01912c", size = 2301821, upload-time = "2026-11-25T20:21:31.739Z" },
+    { url = "https://files.pythonhosted.org/packages/a8/b9/e2988b301a3c5d127fa821b1b1276cfef73e97c6e85477e4d31a8aa6f702/autobahn-26.11.2-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:24e8cc9c2fde619cdf1d6d24ae5b88946f9f162b721168a252ecc52f39f16ca3", size = 3224988, upload-time = "2026-11-25T20:21:33.439Z" },
+    { url = "https://files.pythonhosted.org/packages/83/9d/8795b9d3a8820f922bc400092f99c2100d68abd8e78544f3fc1f2bf76b46/autobahn-26.11.2-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:6b24aa20877fc227cdcbccb13d57bdc84ccb015e9f359ad74fe4717dd165b657", size = 3452396, upload-time = "2026-11-25T20:21:34.819Z" },
+    { url = "https://files.pythonhosted.org/packages/7c/27/f70d1e9f534436ceb39e68e9ff5ed722d643fc9f97e52220df2c5ac387f6/autobahn-26.11.2-cp314-cp314-win_amd64.whl", hash = "sha256:7e6895b68ddda3e5e260bada0b1dd16871a3a172234aef44e954565253ae1464", size = 2253470, upload-time = "2026-11-25T20:21:36.8Z" },
+    { url = "https://files.pythonhosted.org/packages/3c/dd/5d6a5255d884e751815736c649f871ec864fa9f1c5496e1dfd41664c9db2/autobahn-26.11.2-cp314-cp314-win_arm64.whl", hash = "sha256:0b593665f6f62500e8204fd947ad95caab85ee70cfd6f518864b2c932ce3ccb3", size = 2137131, upload-time = "2026-11-25T20:21:38.239Z" },
 ]
 
 [[package]]
@@ -1082,7 +1082,7 @@ requires-dist = [
     { name = "annotated-doc", specifier = ">=0.0.7" },
     { name = "asgiref", specifier = ">=3.13.0" },
     { name = "ast-serialize", specifier = ">=0.13.1" },
-    { name = "autobahn", specifier = ">=26.11.1" },
+    { name = "autobahn", specifier = ">=26.11.2" },
     { name = "cbor2", specifier = ">=6.3.0" },
     { name = "certifi", specifier = ">=2026.11.20" },
     { name = "cffi", specifier = ">=2.1.1" },
