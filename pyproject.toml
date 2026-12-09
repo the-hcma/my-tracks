@@ -46,7 +46,7 @@ dependencies = [
     "twisted>=26.10.0",
     "markdown-it-py>=4.3.0",
     "urllib3>=2.8.0",
-    "coverage>=7.17.5",
+    "coverage>=7.18.0",
     "requests>=2.34.2",
     "ast-serialize>=0.13.1",
     "service-identity==26.1.0",
