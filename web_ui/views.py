@@ -65,6 +65,7 @@ from app.notifications import (
 from app.pki import (
     DEFAULT_CA_VALIDITY_DAYS,
     DEFAULT_CERT_VALIDITY_DAYS,
+    DEFAULT_KEY_SIZE,
     ISSUABLE_KEY_SIZES,
     VALIDITY_PRESETS,
     generate_ca_certificate,
@@ -643,7 +644,10 @@ def _is_staff(user: User) -> bool:  # type: ignore[override]
 @user_passes_test(_is_staff, login_url="/")
 def admin_panel(request: HttpRequest) -> HttpResponse:
     """Admin panel for user management."""
-    context: dict[str, object] = {}
+    context: dict[str, object] = {
+        "default_key_size": DEFAULT_KEY_SIZE,
+        "issuable_key_sizes": ISSUABLE_KEY_SIZES,
+    }
 
     if request.method == "POST":
         form_type = request.POST.get("form_type")
@@ -713,7 +717,7 @@ def admin_panel(request: HttpRequest) -> HttpResponse:
             ca_cn = str(ca_cn_post).strip() if ca_cn_post is not None else "My Tracks CA"
             ca_validity_raw = str(request.POST.get("ca_validity_days") or "3650")
 
-            ca_key_size_raw = str(request.POST.get("ca_key_size") or "4096")
+            ca_key_size_raw = str(request.POST.get("ca_key_size") or str(DEFAULT_KEY_SIZE))
 
             if not ca_cn:
                 context["ca_error"] = "Common Name is required."
@@ -770,7 +774,7 @@ def admin_panel(request: HttpRequest) -> HttpResponse:
             sc_cn_post = request.POST.get("sc_common_name")
             sc_cn = str(sc_cn_post).strip() if sc_cn_post is not None else ""
             sc_validity_raw = str(request.POST.get("sc_validity_days") or str(DEFAULT_CERT_VALIDITY_DAYS))
-            sc_key_size_raw = str(request.POST.get("sc_key_size") or "4096")
+            sc_key_size_raw = str(request.POST.get("sc_key_size") or str(DEFAULT_KEY_SIZE))
             sc_sans_raw = str(request.POST.get("sc_san_entries") or "")
             sc_san_list = [s.strip() for s in sc_sans_raw.split(",") if s.strip()]
 
@@ -849,7 +853,7 @@ def admin_panel(request: HttpRequest) -> HttpResponse:
             cc_user_id_raw = request.POST.get("cc_user_id", "")
             cc_user_id = str(cc_user_id_raw).strip() if cc_user_id_raw else ""
             cc_validity_raw = str(request.POST.get("cc_validity_days") or str(DEFAULT_CERT_VALIDITY_DAYS))
-            cc_key_size_raw = str(request.POST.get("cc_key_size") or "4096")
+            cc_key_size_raw = str(request.POST.get("cc_key_size") or str(DEFAULT_KEY_SIZE))
 
             active_ca_obj = CertificateAuthority.objects.filter(is_active=True).first()
 

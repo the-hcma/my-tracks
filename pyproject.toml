@@ -64,7 +64,7 @@ dependencies = [
     "asgiref>=3.13.0",
     "annotated-doc>=0.0.7",
     "sqlparse>=0.6.1",
-    "tiny-pki==1.0.0",
+    "tiny-pki==1.1.0",
 ]
 
 [build-system]

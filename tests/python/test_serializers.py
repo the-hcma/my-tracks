@@ -22,6 +22,7 @@ from hamcrest import assert_that, contains_string, equal_to, has_key, instance_o
 from rest_framework.test import APIRequestFactory
 
 from app.models import CertificateAuthority, ClientCertificate, Device, Location, ServerCertificate
+from app.pki import DEFAULT_KEY_SIZE
 from app.serializers import (
     CertificateAuthoritySerializer,
     ChangePasswordSerializer,
@@ -92,7 +93,7 @@ def ca(db: Any) -> CertificateAuthority:
         certificate_pem="-----BEGIN CERTIFICATE-----\nfake\n-----END CERTIFICATE-----",
         encrypted_private_key=b"encrypted-key-bytes",
         fingerprint="AA:BB:CC:DD",
-        key_size=4096,
+        key_size=DEFAULT_KEY_SIZE,
         not_valid_before=timezone.now() - timedelta(days=1),
         not_valid_after=timezone.now() + timedelta(days=365),
         is_active=True,
@@ -109,7 +110,7 @@ def server_cert(ca: CertificateAuthority) -> ServerCertificate:
         encrypted_private_key=b"server-key",
         fingerprint="11:22:33:44",
         san_entries=["mqtt.example.com", "192.168.1.1"],
-        key_size=4096,
+        key_size=DEFAULT_KEY_SIZE,
         not_valid_before=timezone.now() - timedelta(days=1),
         not_valid_after=timezone.now() + timedelta(days=365),
         is_active=True,
@@ -127,7 +128,7 @@ def client_cert(ca: CertificateAuthority, user: User) -> ClientCertificate:
         encrypted_private_key=b"client-key",
         fingerprint="55:66:77:88",
         serial_number="ABCDEF01",
-        key_size=4096,
+        key_size=DEFAULT_KEY_SIZE,
         not_valid_before=timezone.now() - timedelta(days=1),
         not_valid_after=timezone.now() + timedelta(days=365),
         is_active=True,
@@ -628,7 +629,7 @@ class TestCertificateAuthoritySerializer:
         assert_that(data["common_name"], equal_to("Test Root CA"))
         assert_that(data["max_validity_days"], equal_to({"server": 1000, "client": 900}))
         assert_that(data["fingerprint"], equal_to("AA:BB:CC:DD"))
-        assert_that(data["key_size"], equal_to(4096))
+        assert_that(data["key_size"], equal_to(DEFAULT_KEY_SIZE))
         assert_that(data["is_active"], is_(True))
         assert_that(data, has_key("certificate_pem"))
         assert_that(data, has_key("not_valid_before"))
@@ -657,7 +658,7 @@ class TestServerCertificateSerializer:
         data = ServerCertificateSerializer(server_cert).data
         assert_that(data["common_name"], equal_to("mqtt.example.com"))
         assert_that(data["fingerprint"], equal_to("11:22:33:44"))
-        assert_that(data["key_size"], equal_to(4096))
+        assert_that(data["key_size"], equal_to(DEFAULT_KEY_SIZE))
         assert_that(data["is_active"], is_(True))
         assert_that(data, has_key("san_entries"))
         assert_that(data, has_key("certificate_pem"))
@@ -683,7 +684,7 @@ class TestClientCertificateSerializer:
         assert_that(data["common_name"], equal_to("testuser"))
         assert_that(data["fingerprint"], equal_to("55:66:77:88"))
         assert_that(data["serial_number"], equal_to("ABCDEF01"))
-        assert_that(data["key_size"], equal_to(4096))
+        assert_that(data["key_size"], equal_to(DEFAULT_KEY_SIZE))
         assert_that(data["is_active"], is_(True))
         assert_that(data["revoked"], is_(False))
 

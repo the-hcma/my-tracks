@@ -35,7 +35,10 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "DEFAULT_CA_VALIDITY_DAYS",
     "DEFAULT_CERT_VALIDITY_DAYS",
+    "DEFAULT_KEY_SIZE",
     "ISSUABLE_KEY_SIZES",
+    "KEY_SIZE_HELP_TEXT",
+    "MIN_KEY_SIZE",
     "VALIDITY_PRESETS",
     "ValidityChoice",
     "decrypt_private_key",
@@ -59,6 +62,8 @@ DEFAULT_KEY_SIZE = 4096
 MIN_KEY_SIZE = 3072
 
 ISSUABLE_KEY_SIZES: tuple[int, ...] = tuple(size for size in ALLOWED_KEY_SIZES if size >= MIN_KEY_SIZE)
+
+KEY_SIZE_HELP_TEXT = f"RSA key size in bits ({', '.join(str(size) for size in ISSUABLE_KEY_SIZES)})"
 
 ORGANIZATION_NAME = "My Tracks"
 

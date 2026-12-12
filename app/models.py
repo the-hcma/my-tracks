@@ -16,6 +16,8 @@ from django.db import models
 from django.db.models.signals import post_save
 from django.dispatch import receiver
 
+from app.pki import DEFAULT_KEY_SIZE, KEY_SIZE_HELP_TEXT
+
 logger = logging.getLogger(__name__)
 
 
@@ -286,8 +288,8 @@ class CertificateAuthority(models.Model):
     not_valid_before = models.DateTimeField(help_text="Certificate validity start")
     not_valid_after = models.DateTimeField(help_text="Certificate validity end")
     key_size = models.IntegerField(
-        default=4096,  # type: ignore[reportArgumentType]  # django-stubs issue
-        help_text="RSA key size in bits (2048, 3072, or 4096)",
+        default=DEFAULT_KEY_SIZE,  # type: ignore[reportArgumentType]  # django-stubs issue
+        help_text=KEY_SIZE_HELP_TEXT,
     )
     is_active = models.BooleanField(
         default=True,  # type: ignore[reportArgumentType]  # django-stubs issue
@@ -327,8 +329,8 @@ class ServerCertificate(models.Model):
     fingerprint = models.CharField(max_length=100, help_text="SHA-256 fingerprint of the server certificate")
     san_entries = models.JSONField(default=list, help_text="Subject Alternative Names (IP addresses and DNS names)")
     key_size = models.IntegerField(
-        default=4096,  # type: ignore[reportArgumentType]  # django-stubs issue
-        help_text="RSA key size in bits (2048, 3072, or 4096)",
+        default=DEFAULT_KEY_SIZE,  # type: ignore[reportArgumentType]  # django-stubs issue
+        help_text=KEY_SIZE_HELP_TEXT,
     )
     not_valid_before = models.DateTimeField(help_text="Certificate validity start")
     not_valid_after = models.DateTimeField(help_text="Certificate validity end")
@@ -375,8 +377,8 @@ class ClientCertificate(models.Model):
     fingerprint = models.CharField(max_length=100, help_text="SHA-256 fingerprint of the client certificate")
     serial_number = models.CharField(max_length=100, help_text="Certificate serial number (hex)")
     key_size = models.IntegerField(
-        default=4096,  # type: ignore[reportArgumentType]
-        help_text="RSA key size in bits (2048, 3072, or 4096)",
+        default=DEFAULT_KEY_SIZE,  # type: ignore[reportArgumentType]
+        help_text=KEY_SIZE_HELP_TEXT,
     )
     not_valid_before = models.DateTimeField(help_text="Certificate validity start")
     not_valid_after = models.DateTimeField(help_text="Certificate validity end")
