@@ -1623,11 +1623,6 @@ class TestAdminPanelPKI:
         assert_that(content, contains_string("Key size must be one of (3072, 4096)"))
         assert_that(CertificateAuthority.objects.count(), equal_to(0))
 
-    def test_the_forms_no_longer_offer_2048(self, admin_logged_in_client: Client) -> None:
-        content = admin_logged_in_client.get("/admin-panel/").content.decode("utf-8")
-        assert_that(content, is_not(contains_string('<option value="2048">')))
-        assert_that(content, contains_string('<option value="3072">3072</option>'))
-
     def test_active_ca_shows_key_size(self, admin_logged_in_client: Client) -> None:
         """Active CA details should display the key size."""
         admin_logged_in_client.post(
@@ -1728,6 +1723,16 @@ class TestAdminPanelServerCert:
         sc = ServerCertificate.objects.filter(is_active=True).first()
         assert_that(sc, is_(not_none()))
         assert_that(cast(Any, sc).common_name, equal_to("myserver.local"))
+
+    def test_no_form_offers_2048(self, admin_logged_in_client: Client) -> None:
+        """The CA, server and client forms all render once a CA exists, and none lists 2048."""
+        self._create_ca(admin_logged_in_client)
+        content = admin_logged_in_client.get("/admin-panel/").content.decode("utf-8")
+        for select_id in ("id_ca_key_size", "id_sc_key_size", "id_cc_key_size"):
+            start = content.index(f'id="{select_id}"')
+            options = content[start : content.index("</select>", start)]
+            assert_that(options, contains_string('<option value="3072">3072</option>'))
+            assert_that(options, is_not(contains_string('value="2048"')))
 
     def test_server_cert_form_refuses_a_2048_bit_key(self, admin_logged_in_client: Client) -> None:
         from app.models import ServerCertificate
