@@ -230,14 +230,15 @@ a:hover {
     padding-left: 6px;
 }
 
-.log-entry:hover,
-.log-entry:has(> .log-entry-select:focus-visible) {
-    /* Ring on the entry so overflow-x on .log-entry does not clip it (#1434). */
+.log-entry:hover {
     box-shadow: 0 0 0 2px rgba(13, 110, 253, 0.45);
     outline: none;
 }
 
 .log-entry-select:focus-visible {
+    /* Inset ring on the control itself: visible without :has() (Firefox 100–120;
+       build targets firefox100). overflow-x on .log-entry does not clip inset. */
+    box-shadow: inset 0 0 0 2px rgba(13, 110, 253, 0.45);
     outline: none;
 }
 
