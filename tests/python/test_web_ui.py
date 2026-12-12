@@ -1729,6 +1729,23 @@ class TestAdminPanelServerCert:
         assert_that(sc, is_(not_none()))
         assert_that(cast(Any, sc).common_name, equal_to("myserver.local"))
 
+    def test_server_cert_form_refuses_a_2048_bit_key(self, admin_logged_in_client: Client) -> None:
+        from app.models import ServerCertificate
+
+        self._create_ca(admin_logged_in_client)
+        response = admin_logged_in_client.post(
+            "/admin-panel/",
+            {
+                "form_type": "generate_server_cert",
+                "sc_common_name": "small.local",
+                "sc_validity_days": "365",
+                "sc_key_size": "2048",
+                "sc_san_entries": "small.local",
+            },
+        )
+        assert_that(response.content.decode("utf-8"), contains_string("Key size must be one of (3072, 4096)"))
+        assert_that(ServerCertificate.objects.count(), equal_to(0))
+
     def test_active_server_cert_details(self, admin_logged_in_client: Client) -> None:
         """After generating, the active server cert details should appear."""
         self._create_ca(admin_logged_in_client)
@@ -2202,6 +2219,23 @@ class TestAdminPanelClientCert:
         content = response.content.decode("utf-8")
         assert_that(content, contains_string("renew the CA"))
         assert_that(content, is_not(contains_string("must be a number")))
+
+    def test_client_cert_form_refuses_a_2048_bit_key(self, admin_logged_in_client: Client) -> None:
+        from app.models import ClientCertificate
+
+        self._create_ca(admin_logged_in_client)
+        user = self._create_user()
+        response = admin_logged_in_client.post(
+            "/admin-panel/",
+            {
+                "form_type": "issue_client_cert",
+                "cc_user_id": str(user.pk),
+                "cc_validity_days": "365",
+                "cc_key_size": "2048",
+            },
+        )
+        assert_that(response.content.decode("utf-8"), contains_string("Key size must be one of (3072, 4096)"))
+        assert_that(ClientCertificate.objects.filter(user=user).count(), equal_to(0))
 
     def test_issue_cert_without_user_selection(self, admin_logged_in_client: Client) -> None:
         """Issuing a cert without selecting a user should show an error."""
