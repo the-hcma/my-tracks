@@ -63,9 +63,9 @@ from app.notifications import (
     smtp_friendly_error,
 )
 from app.pki import (
-    ALLOWED_KEY_SIZES,
     DEFAULT_CA_VALIDITY_DAYS,
     DEFAULT_CERT_VALIDITY_DAYS,
+    ISSUABLE_KEY_SIZES,
     VALIDITY_PRESETS,
     generate_ca_certificate,
     generate_client_certificate,
@@ -723,8 +723,8 @@ def admin_panel(request: HttpRequest) -> HttpResponse:
                     key_size = int(ca_key_size_raw)
                     if validity_days < 1 or validity_days > 36500:
                         context["ca_error"] = "Validity must be between 1 and 36500 days."
-                    elif key_size not in ALLOWED_KEY_SIZES:
-                        context["ca_error"] = f"Key size must be one of {ALLOWED_KEY_SIZES}."
+                    elif key_size not in ISSUABLE_KEY_SIZES:
+                        context["ca_error"] = f"Key size must be one of {ISSUABLE_KEY_SIZES}."
                     else:
                         cert_pem, key_pem = generate_ca_certificate(
                             common_name=ca_cn,
@@ -796,8 +796,8 @@ def admin_panel(request: HttpRequest) -> HttpResponse:
                     key_size = int(sc_key_size_raw)
                     if validity_days < 1 or validity_days > 36500:
                         context["sc_error"] = "Validity must be between 1 and 36500 days."
-                    elif key_size not in ALLOWED_KEY_SIZES:
-                        context["sc_error"] = f"Key size must be one of {ALLOWED_KEY_SIZES}."
+                    elif key_size not in ISSUABLE_KEY_SIZES:
+                        context["sc_error"] = f"Key size must be one of {ISSUABLE_KEY_SIZES}."
                     else:
                         ca_key_pem = pki_decrypt_private_key(bytes(active_ca_obj.encrypted_private_key))
                         cert_pem, srv_key_pem = generate_server_certificate(
@@ -864,8 +864,8 @@ def admin_panel(request: HttpRequest) -> HttpResponse:
                     key_size = int(cc_key_size_raw)
                     if validity_days < 1 or validity_days > 36500:
                         context["cc_error"] = "Validity must be between 1 and 36500 days."
-                    elif key_size not in ALLOWED_KEY_SIZES:
-                        context["cc_error"] = f"Key size must be one of {ALLOWED_KEY_SIZES}."
+                    elif key_size not in ISSUABLE_KEY_SIZES:
+                        context["cc_error"] = f"Key size must be one of {ISSUABLE_KEY_SIZES}."
                     else:
                         ca_key_pem = pki_decrypt_private_key(bytes(active_ca_obj.encrypted_private_key))
                         cert_pem, client_key_pem = generate_client_certificate(
