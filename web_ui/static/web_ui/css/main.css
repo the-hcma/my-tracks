@@ -218,8 +218,10 @@ a:hover {
 }
 
 .log-entry-select {
-    flex: 1;
-    min-width: 0;
+    /* Grow with nowrap content so an inset focus ring stays in the scrollport
+       while overflow-x scrolls a long row (no :has(); firefox100). */
+    flex: 1 0 auto;
+    min-width: max-content;
     /* Full left padding so rows without a map pin (unusable coords) are not flush to the border. */
     padding: 8px 12px;
     cursor: pointer;
@@ -230,28 +232,21 @@ a:hover {
     padding-left: 6px;
 }
 
-.log-entry:hover,
-.log-entry:focus-within {
-    /* Ring on the entry (not the select): stays in view while overflow-x scrolls
-       long nowrap rows, and needs no :has() (Firefox 52+ / build target firefox100). */
+.log-entry:hover {
     box-shadow: 0 0 0 2px rgba(13, 110, 253, 0.45);
     outline: none;
 }
 
 .log-entry-select:focus-visible {
+    /* Inset + content-sized control: keyboard-only, visible while scrolling,
+       and still distinct inside a selected row’s outer ring. */
+    box-shadow: inset 0 0 0 2px rgba(13, 110, 253, 0.45);
     outline: none;
 }
 
 .log-entry-selected {
     border-left-color: #0d6efd;
     background: color-mix(in srgb, var(--log-entry-bg) 82%, #0d6efd 18%);
-    box-shadow: 0 0 0 2px rgba(13, 110, 253, 0.55);
-}
-
-.log-entry-selected:hover,
-.log-entry-selected:focus-within {
-    /* Match .log-entry:hover / :focus-within specificity so the stronger
-       selection ring is not replaced by the 0.45 focus/hover ring. */
     box-shadow: 0 0 0 2px rgba(13, 110, 253, 0.55);
 }
 
