@@ -52,6 +52,7 @@ from .models import (
 )
 from .mqtt.commands import Command, CommandPublisher
 from .pki import (
+    DEFAULT_KEY_SIZE,
     ISSUABLE_KEY_SIZES,
     decrypt_private_key,
     encrypt_private_key,
@@ -1207,7 +1208,7 @@ class CertificateAuthorityViewSet(viewsets.ViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        key_size_raw: Any = request.data.get("key_size", 4096)
+        key_size_raw: Any = request.data.get("key_size", DEFAULT_KEY_SIZE)
         try:
             key_size = int(key_size_raw)
         except TypeError, ValueError:
@@ -1357,7 +1358,7 @@ class ServerCertificateViewSet(viewsets.ViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        key_size_raw: Any = request.data.get("key_size", 4096)
+        key_size_raw: Any = request.data.get("key_size", DEFAULT_KEY_SIZE)
         try:
             key_size = int(key_size_raw)
         except TypeError, ValueError:
@@ -1570,7 +1571,7 @@ class ClientCertificateViewSet(viewsets.ViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        key_size_raw: Any = request.data.get("key_size", 4096)
+        key_size_raw: Any = request.data.get("key_size", DEFAULT_KEY_SIZE)
         try:
             key_size = int(key_size_raw)
         except TypeError, ValueError:

@@ -17,29 +17,66 @@ from cryptography.hazmat.primitives.serialization import pkcs12
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.management import call_command
-from hamcrest import (assert_that, calling, contains_string, equal_to,
-                      has_item, has_key, has_length, is_, is_not, not_none,
-                      raises, starts_with)
+from hamcrest import (
+    assert_that,
+    calling,
+    contains_string,
+    equal_to,
+    has_item,
+    has_key,
+    has_length,
+    is_,
+    is_not,
+    not_none,
+    raises,
+    starts_with,
+)
 from rest_framework import status
 from rest_framework.test import APIClient
-from tiny_pki import (TinyPkiError, TinyPkiWarning, get_certificate_expiry,
-                      get_certificate_fingerprint, get_certificate_metadata,
-                      get_certificate_serial_number, get_certificate_subject)
+from tiny_pki import (
+    TinyPkiError,
+    TinyPkiWarning,
+    get_certificate_expiry,
+    get_certificate_fingerprint,
+    get_certificate_metadata,
+    get_certificate_serial_number,
+    get_certificate_subject,
+)
 from tiny_pki.secrets import derive_fernet_key
 
 import app.pki as pki_module
-from app.models import (CertificateAuthority, ClientCertificate,
-                        ServerCertificate)
-from app.pki import (DEFAULT_CA_VALIDITY_DAYS, DEFAULT_CERT_VALIDITY_DAYS,
-                     VALIDITY_PRESETS,
-                     decrypt_private_key, encrypt_private_key,
-                     generate_ca_certificate, generate_client_certificate,
-                     generate_server_certificate, reencrypt_private_key)
+from app.models import CertificateAuthority, ClientCertificate, ServerCertificate
+from app.pki import (
+    DEFAULT_CA_VALIDITY_DAYS,
+    DEFAULT_CERT_VALIDITY_DAYS,
+    DEFAULT_KEY_SIZE,
+    ISSUABLE_KEY_SIZES,
+    KEY_SIZE_HELP_TEXT,
+    MIN_KEY_SIZE,
+    VALIDITY_PRESETS,
+    decrypt_private_key,
+    encrypt_private_key,
+    generate_ca_certificate,
+    generate_client_certificate,
+    generate_server_certificate,
+    reencrypt_private_key,
+)
 
 
 def _legacy_fernet_key(secret: str) -> bytes:
     """Fernet key from the legacy SHA-256 derivation used before tiny-pki's HKDF derivation."""
     return base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest())
+
+
+class TestKeySizePolicy:
+    """The issuance floor, default, and help text stay at the published sizes."""
+
+    def test_floor_default_and_help_text(self) -> None:
+        """3072 is the floor, 4096 is the default, and the help text lists both."""
+        assert_that(MIN_KEY_SIZE, equal_to(3072))
+        assert_that(DEFAULT_KEY_SIZE, equal_to(4096))
+        assert_that(ISSUABLE_KEY_SIZES, equal_to((3072, 4096)))
+        assert_that(KEY_SIZE_HELP_TEXT, equal_to('RSA key size in bits (3072, 4096)'))
 
 
 class TestPrivateKeyEncryption:
@@ -129,7 +166,7 @@ class TestCertificateAuthorityModel:
         assert_that(ca.is_active, is_(True))
 
     def test_create_ca_model_default_key_size(self) -> None:
-        """Test that CA model defaults to 4096-bit key size."""
+        """Test that the CA model defaults to DEFAULT_KEY_SIZE."""
         cert_pem, key_pem = generate_ca_certificate(common_name="Default Key")
         encrypted_key = encrypt_private_key(key_pem)
 
@@ -142,7 +179,7 @@ class TestCertificateAuthorityModel:
             not_valid_after=get_certificate_expiry(cert_pem),
             is_active=True,
         )
-        assert_that(ca.key_size, equal_to(4096))
+        assert_that(ca.key_size, equal_to(DEFAULT_KEY_SIZE))
 
     def test_ca_str_representation(self) -> None:
         """Test __str__ of CertificateAuthority."""
@@ -228,7 +265,7 @@ class TestCertificateAuthorityAPI:
         """A CA name tiny-pki rejects (zero-width space) returns 400, not 500."""
         response = admin_api_client.post('/api/admin/pki/ca/', {
             'common_name': 'My\u200bCA',
-            'key_size': 3072,
+            'key_size': MIN_KEY_SIZE,
         }, format='json')
         assert_that(response.status_code, equal_to(status.HTTP_400_BAD_REQUEST))
         assert_that(response.data['error'], contains_string('common_name'))
@@ -258,10 +295,10 @@ class TestCertificateAuthorityAPI:
         response = admin_api_client.post('/api/admin/pki/ca/', {
             'common_name': 'Small Key CA',
             'validity_days': 365,
-            'key_size': 3072,
+            'key_size': MIN_KEY_SIZE,
         }, format='json')
         assert_that(response.status_code, equal_to(status.HTTP_201_CREATED))
-        assert_that(response.data['key_size'], equal_to(3072))
+        assert_that(response.data['key_size'], equal_to(MIN_KEY_SIZE))
 
     def test_create_ca_invalid_key_size(self, admin_api_client: APIClient) -> None:
         """Test that invalid key_size is rejected."""
@@ -278,7 +315,7 @@ class TestCertificateAuthorityAPI:
             'key_size': 2048,
         }, format='json')
         assert_that(response.status_code, equal_to(status.HTTP_400_BAD_REQUEST))
-        assert_that(response.data['error'], contains_string('(3072, 4096)'))
+        assert_that(response.data['error'], contains_string(str(ISSUABLE_KEY_SIZES)))
 
     def test_create_server_cert_refuses_a_2048_bit_key(self, admin_with_ca: APIClient) -> None:
         response = admin_with_ca.post('/api/admin/pki/server-cert/', {
@@ -287,7 +324,7 @@ class TestCertificateAuthorityAPI:
             'key_size': 2048,
         }, format='json')
         assert_that(response.status_code, equal_to(status.HTTP_400_BAD_REQUEST))
-        assert_that(response.data['error'], contains_string('(3072, 4096)'))
+        assert_that(response.data['error'], contains_string(str(ISSUABLE_KEY_SIZES)))
 
     def test_create_client_cert_refuses_a_2048_bit_key(self, admin_with_ca: APIClient) -> None:
         user = User.objects.create_user(username='smallkeyuser', password='pass123')
@@ -296,7 +333,7 @@ class TestCertificateAuthorityAPI:
             'key_size': 2048,
         }, format='json')
         assert_that(response.status_code, equal_to(status.HTTP_400_BAD_REQUEST))
-        assert_that(response.data['error'], contains_string('(3072, 4096)'))
+        assert_that(response.data['error'], contains_string(str(ISSUABLE_KEY_SIZES)))
 
     def test_create_ca_non_integer_key_size(self, admin_api_client: APIClient) -> None:
         """Test that non-integer key_size is rejected."""
@@ -307,10 +344,10 @@ class TestCertificateAuthorityAPI:
         assert_that(response.data['error'], contains_string('key_size'))
 
     def test_create_ca_default_key_size_in_response(self, admin_api_client: APIClient) -> None:
-        """Test that default key_size is 4096 in API response."""
+        """Test that the default key_size in the API response is DEFAULT_KEY_SIZE."""
         response = admin_api_client.post('/api/admin/pki/ca/', {}, format='json')
         assert_that(response.status_code, equal_to(status.HTTP_201_CREATED))
-        assert_that(response.data['key_size'], equal_to(4096))
+        assert_that(response.data['key_size'], equal_to(DEFAULT_KEY_SIZE))
 
     def test_create_ca_empty_common_name(self, admin_api_client: APIClient) -> None:
         """Test that empty common_name is rejected."""
@@ -529,7 +566,7 @@ def admin_with_ca(admin_api_client: APIClient) -> APIClient:
     admin_api_client.post('/api/admin/pki/ca/', {
         'common_name': 'Test CA',
         'validity_days': 3650,
-        'key_size': 3072,
+        'key_size': MIN_KEY_SIZE,
     }, format='json')
     return admin_api_client
 
@@ -549,7 +586,7 @@ class TestServerCertificateAPI:
         response = admin_with_ca.post('/api/admin/pki/server-cert/', {
             'common_name': 'myserver.local',
             'validity_days': 365,
-            'key_size': 3072,
+            'key_size': MIN_KEY_SIZE,
             'san_entries': ['myserver.local', '192.168.1.10'],
         }, format='json')
         assert_that(response.status_code, equal_to(status.HTTP_201_CREATED))
@@ -558,7 +595,7 @@ class TestServerCertificateAPI:
         assert_that(response.data['is_active'], is_(True))
         assert_that(response.data['san_entries'], has_item('myserver.local'))
         assert_that(response.data['san_entries'], has_item('192.168.1.10'))
-        assert_that(response.data['key_size'], equal_to(3072))
+        assert_that(response.data['key_size'], equal_to(MIN_KEY_SIZE))
         assert_that(response.data['issuing_ca_name'], equal_to('Test CA'))
 
     def test_create_server_cert_no_ca(self, admin_api_client: APIClient) -> None:
@@ -583,7 +620,7 @@ class TestServerCertificateAPI:
         response = admin_with_ca.post('/api/admin/pki/server-cert/', {
             'common_name': 'myserver',
             'san_entries': ['tracks.lan:8883'],
-            'key_size': 3072,
+            'key_size': MIN_KEY_SIZE,
         }, format='json')
         assert_that(response.status_code, equal_to(status.HTTP_400_BAD_REQUEST))
         assert_that(response.data['error'], contains_string('without a port'))
@@ -594,7 +631,7 @@ class TestServerCertificateAPI:
             'common_name': 'myserver',
             'san_entries': ['myserver'],
             'validity_days': 36500,
-            'key_size': 3072,
+            'key_size': MIN_KEY_SIZE,
         }, format='json')
         assert_that(response.status_code, equal_to(status.HTTP_400_BAD_REQUEST))
         assert_that(response.data['error'], contains_string('renew the CA'))
@@ -632,14 +669,14 @@ class TestServerCertificateAPI:
         resp1 = admin_with_ca.post('/api/admin/pki/server-cert/', {
             'common_name': 'server1',
             'san_entries': ['server1'],
-            'key_size': 3072,
+            'key_size': MIN_KEY_SIZE,
         }, format='json')
         cert1_id = resp1.data['id']
 
         resp2 = admin_with_ca.post('/api/admin/pki/server-cert/', {
             'common_name': 'server2',
             'san_entries': ['server2'],
-            'key_size': 3072,
+            'key_size': MIN_KEY_SIZE,
         }, format='json')
         assert_that(resp2.status_code, equal_to(status.HTTP_201_CREATED))
 
@@ -654,7 +691,7 @@ class TestServerCertificateAPI:
         admin_with_ca.post('/api/admin/pki/server-cert/', {
             'common_name': 'active-server',
             'san_entries': ['active-server'],
-            'key_size': 3072,
+            'key_size': MIN_KEY_SIZE,
         }, format='json')
         response = admin_with_ca.get('/api/admin/pki/server-cert/active/')
         assert_that(response.status_code, equal_to(status.HTTP_200_OK))
@@ -670,7 +707,7 @@ class TestServerCertificateAPI:
         resp = admin_with_ca.post('/api/admin/pki/server-cert/', {
             'common_name': 'to-deactivate',
             'san_entries': ['to-deactivate'],
-            'key_size': 3072,
+            'key_size': MIN_KEY_SIZE,
         }, format='json')
         cert_id = resp.data['id']
 
@@ -685,7 +722,7 @@ class TestServerCertificateAPI:
         resp = admin_with_ca.post('/api/admin/pki/server-cert/', {
             'common_name': 'inactive',
             'san_entries': ['inactive'],
-            'key_size': 3072,
+            'key_size': MIN_KEY_SIZE,
         }, format='json')
         cert_id = resp.data['id']
         admin_with_ca.delete(f'/api/admin/pki/server-cert/{cert_id}/')
@@ -703,7 +740,7 @@ class TestServerCertificateAPI:
         resp = admin_with_ca.post('/api/admin/pki/server-cert/', {
             'common_name': 'dl-test',
             'san_entries': ['dl-test'],
-            'key_size': 3072,
+            'key_size': MIN_KEY_SIZE,
         }, format='json')
         cert_id = resp.data['id']
 
@@ -723,7 +760,7 @@ class TestServerCertificateAPI:
         resp = admin_with_ca.post('/api/admin/pki/server-cert/', {
             'common_name': 'to-expunge',
             'san_entries': ['to-expunge'],
-            'key_size': 3072,
+            'key_size': MIN_KEY_SIZE,
         }, format='json')
         cert_id = resp.data['id']
         admin_with_ca.delete(f'/api/admin/pki/server-cert/{cert_id}/')
@@ -737,7 +774,7 @@ class TestServerCertificateAPI:
         resp = admin_with_ca.post('/api/admin/pki/server-cert/', {
             'common_name': 'active-cert',
             'san_entries': ['active-cert'],
-            'key_size': 3072,
+            'key_size': MIN_KEY_SIZE,
         }, format='json')
         cert_id = resp.data['id']
 
@@ -754,12 +791,12 @@ class TestServerCertificateAPI:
         admin_with_ca.post('/api/admin/pki/server-cert/', {
             'common_name': 'cert1',
             'san_entries': ['cert1'],
-            'key_size': 3072,
+            'key_size': MIN_KEY_SIZE,
         }, format='json')
         admin_with_ca.post('/api/admin/pki/server-cert/', {
             'common_name': 'cert2',
             'san_entries': ['cert2'],
-            'key_size': 3072,
+            'key_size': MIN_KEY_SIZE,
         }, format='json')
 
         response = admin_with_ca.get('/api/admin/pki/server-cert/')
@@ -981,13 +1018,13 @@ class TestClientCertificateDownload:
         """Helper that creates a CA and a client cert, returns the cert ID."""
         admin_api_client.post(
             '/api/admin/pki/ca/',
-            {'common_name': 'DL CA', 'key_size': 3072},
+            {'common_name': 'DL CA', 'key_size': MIN_KEY_SIZE},
             format='json',
         )
         user = User.objects.create_user(username='dluser', password='pass123')
         resp = admin_api_client.post(
             '/api/admin/pki/client-certs/',
-            {'user_id': user.pk, 'key_size': 3072},
+            {'user_id': user.pk, 'key_size': MIN_KEY_SIZE},
             format='json',
         )
         return resp.data['id']
@@ -1090,7 +1127,7 @@ class TestClientCertificateAPI:
         user = User.objects.create_user(username='certtest', password='pass123')
         response = admin_with_ca.post('/api/admin/pki/client-certs/', {
             'user_id': user.pk,
-            'key_size': 3072,
+            'key_size': MIN_KEY_SIZE,
         }, format='json')
         assert_that(response.status_code, equal_to(status.HTTP_201_CREATED))
         assert_that(response.data, has_key('id'))
@@ -1113,7 +1150,7 @@ class TestClientCertificateAPI:
     ) -> None:
         """Test creating client cert without user_id returns 400."""
         response = admin_with_ca.post('/api/admin/pki/client-certs/', {
-            'key_size': 3072,
+            'key_size': MIN_KEY_SIZE,
         }, format='json')
         assert_that(response.status_code, equal_to(status.HTTP_400_BAD_REQUEST))
         assert_that(response.data['error'], contains_string('user_id'))
@@ -1124,7 +1161,7 @@ class TestClientCertificateAPI:
         """Test creating client cert with nonexistent user_id returns 404."""
         response = admin_with_ca.post('/api/admin/pki/client-certs/', {
             'user_id': 99999,
-            'key_size': 3072,
+            'key_size': MIN_KEY_SIZE,
         }, format='json')
         assert_that(response.status_code, equal_to(status.HTTP_404_NOT_FOUND))
         assert_that(response.data['error'], contains_string('user ID'))
@@ -1135,7 +1172,7 @@ class TestClientCertificateAPI:
         response = admin_with_ca.post('/api/admin/pki/client-certs/', {
             'user_id': user.pk,
             'validity_days': 36500,
-            'key_size': 3072,
+            'key_size': MIN_KEY_SIZE,
         }, format='json')
         assert_that(response.status_code, equal_to(status.HTTP_400_BAD_REQUEST))
         assert_that(response.data['error'], contains_string('renew the CA'))
@@ -1195,7 +1232,7 @@ class TestClientCertificateAPI:
         )
         resp = client.post('/api/admin/pki/client-certs/', {
             'user_id': user.pk,
-            'key_size': 3072,
+            'key_size': MIN_KEY_SIZE,
         }, format='json')
         return resp.data['id']
 
@@ -1285,7 +1322,7 @@ class TestCRLViewSetAPI:
         user = User.objects.create_user(username='crluser', password='pass123')
         resp = admin_with_ca.post('/api/admin/pki/client-certs/', {
             'user_id': user.pk,
-            'key_size': 3072,
+            'key_size': MIN_KEY_SIZE,
         }, format='json')
         cert_id = resp.data['id']
         admin_with_ca.post(f'/api/admin/pki/client-certs/{cert_id}/revoke/')
@@ -1378,10 +1415,10 @@ class TestTinyPkiAdapter:
         assert_that(get_certificate_metadata(cert_pem)["O"], equal_to("My Tracks"))
 
     def test_leaf_defaults_override_tiny_pki(self, ca_pair: tuple[bytes, bytes]) -> None:
-        """Leaves default to 4096-bit keys and 5 years, not tiny-pki's 3072 bits / 397 days."""
+        """Leaves default to DEFAULT_KEY_SIZE and 5 years, not tiny-pki's shorter defaults."""
         cert_pem, _ = generate_client_certificate(ca_pair[0], ca_pair[1], username="alice")
         cert = x509.load_pem_x509_certificate(cert_pem)
-        assert_that(cast(rsa.RSAPublicKey, cert.public_key()).key_size, equal_to(4096))
+        assert_that(cast(rsa.RSAPublicKey, cert.public_key()).key_size, equal_to(DEFAULT_KEY_SIZE))
         assert_that((cert.not_valid_after_utc - cert.not_valid_before_utc).days, equal_to(DEFAULT_CERT_VALIDITY_DAYS))
 
     def test_tiny_pki_warnings_are_logged_not_emitted(

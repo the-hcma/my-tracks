@@ -894,7 +894,7 @@
                                     <input type="hidden" name="form_type" value="issue_client_cert">
                                     <input type="hidden" name="cc_user_id" value="{{ u.pk }}">
                                     <input type="hidden" name="cc_validity_days" value="{{ cc_default_validity|default_if_none:'' }}">
-                                    <input type="hidden" name="cc_key_size" value="4096">
+                                    <input type="hidden" name="cc_key_size" value="{{ default_key_size }}">
                                     <button type="submit" class="action-btn" {% if not cc_default_validity %}disabled{% endif %} title="{% if cc_default_validity %}Issue client certificate with default settings{% else %}Renew the CA before issuing client certificates{% endif %}"
                                             onclick="return confirm('Issue a client certificate for \'{{ u.username }}\'?')">Issue Cert</button>
                                 </form>
@@ -1009,8 +1009,9 @@
                         <div class="form-group">
                             <label for="id_ca_key_size">Key Size (bits)</label>
                             <select name="ca_key_size" id="id_ca_key_size">
-                                <option value="3072">3072</option>
-                                <option value="4096" selected>4096</option>
+                                {% for size in issuable_key_sizes %}
+                                <option value="{{ size }}"{% if size == default_key_size %} selected{% endif %}>{{ size }}</option>
+                                {% endfor %}
                             </select>
                         </div>
                     </div>
@@ -1156,8 +1157,9 @@
                         <div class="form-group">
                             <label for="id_sc_key_size">Key Size (bits)</label>
                             <select name="sc_key_size" id="id_sc_key_size">
-                                <option value="3072">3072</option>
-                                <option value="4096" selected>4096</option>
+                                {% for size in issuable_key_sizes %}
+                                <option value="{{ size }}"{% if size == default_key_size %} selected{% endif %}>{{ size }}</option>
+                                {% endfor %}
                             </select>
                         </div>
                     </div>
@@ -1337,8 +1339,9 @@
                         <div class="form-group">
                             <label for="id_cc_key_size">Key Size (bits)</label>
                             <select name="cc_key_size" id="id_cc_key_size">
-                                <option value="3072">3072</option>
-                                <option value="4096" selected>4096</option>
+                                {% for size in issuable_key_sizes %}
+                                <option value="{{ size }}"{% if size == default_key_size %} selected{% endif %}>{{ size }}</option>
+                                {% endfor %}
                             </select>
                         </div>
                     </div>
