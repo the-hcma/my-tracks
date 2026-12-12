@@ -35,7 +35,7 @@ def _create_ca(client: Client, validity_days: int) -> None:
             "form_type": "generate_ca",
             "ca_common_name": "Clamp Test CA",
             "ca_validity_days": str(validity_days),
-            "ca_key_size": "2048",
+            "ca_key_size": "3072",
         },
     )
 
@@ -142,7 +142,7 @@ class TestAdminPanelValidityClamp:
 class TestCertificateAuthorityApiMaxValidity:
     def test_active_ca_reports_per_kind_maximum(self, admin_api_client: APIClient) -> None:
         admin_api_client.post(
-            "/api/admin/pki/ca/", {"common_name": "API CA", "validity_days": 3650, "key_size": 2048}, format="json"
+            "/api/admin/pki/ca/", {"common_name": "API CA", "validity_days": 3650, "key_size": 3072}, format="json"
         )
 
         response = admin_api_client.get("/api/admin/pki/ca/")
@@ -154,7 +154,7 @@ class TestCertificateAuthorityApiMaxValidity:
 
     def test_expired_ca_reports_zero(self, admin_api_client: APIClient, admin_user: User) -> None:
         admin_api_client.post(
-            "/api/admin/pki/ca/", {"common_name": "API CA", "validity_days": 30, "key_size": 2048}, format="json"
+            "/api/admin/pki/ca/", {"common_name": "API CA", "validity_days": 30, "key_size": 3072}, format="json"
         )
         expired_at = datetime.now(UTC) + timedelta(days=60)
 
@@ -166,7 +166,7 @@ class TestCertificateAuthorityApiMaxValidity:
 
     def test_short_lived_ca_maximum_is_below_its_lifetime(self, admin_api_client: APIClient) -> None:
         admin_api_client.post(
-            "/api/admin/pki/ca/", {"common_name": "API CA", "validity_days": 100, "key_size": 2048}, format="json"
+            "/api/admin/pki/ca/", {"common_name": "API CA", "validity_days": 100, "key_size": 3072}, format="json"
         )
 
         response = admin_api_client.get("/api/admin/pki/ca/")

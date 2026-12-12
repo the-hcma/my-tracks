@@ -228,7 +228,7 @@ class TestCertificateAuthorityAPI:
         """A CA name tiny-pki rejects (zero-width space) returns 400, not 500."""
         response = admin_api_client.post('/api/admin/pki/ca/', {
             'common_name': 'My\u200bCA',
-            'key_size': 2048,
+            'key_size': 3072,
         }, format='json')
         assert_that(response.status_code, equal_to(status.HTTP_400_BAD_REQUEST))
         assert_that(response.data['error'], contains_string('common_name'))
@@ -258,10 +258,10 @@ class TestCertificateAuthorityAPI:
         response = admin_api_client.post('/api/admin/pki/ca/', {
             'common_name': 'Small Key CA',
             'validity_days': 365,
-            'key_size': 2048,
+            'key_size': 3072,
         }, format='json')
         assert_that(response.status_code, equal_to(status.HTTP_201_CREATED))
-        assert_that(response.data['key_size'], equal_to(2048))
+        assert_that(response.data['key_size'], equal_to(3072))
 
     def test_create_ca_invalid_key_size(self, admin_api_client: APIClient) -> None:
         """Test that invalid key_size is rejected."""
@@ -270,6 +270,33 @@ class TestCertificateAuthorityAPI:
         }, format='json')
         assert_that(response.status_code, equal_to(status.HTTP_400_BAD_REQUEST))
         assert_that(response.data['error'], contains_string('key_size'))
+
+    def test_create_ca_refuses_a_2048_bit_key(self, admin_api_client: APIClient) -> None:
+        """2048-bit RSA is no longer issued, though tiny-pki still accepts it."""
+        response = admin_api_client.post('/api/admin/pki/ca/', {
+            'common_name': 'Small Key CA',
+            'key_size': 2048,
+        }, format='json')
+        assert_that(response.status_code, equal_to(status.HTTP_400_BAD_REQUEST))
+        assert_that(response.data['error'], contains_string('(3072, 4096)'))
+
+    def test_create_server_cert_refuses_a_2048_bit_key(self, admin_with_ca: APIClient) -> None:
+        response = admin_with_ca.post('/api/admin/pki/server-cert/', {
+            'common_name': 'myserver',
+            'san_entries': ['myserver'],
+            'key_size': 2048,
+        }, format='json')
+        assert_that(response.status_code, equal_to(status.HTTP_400_BAD_REQUEST))
+        assert_that(response.data['error'], contains_string('(3072, 4096)'))
+
+    def test_create_client_cert_refuses_a_2048_bit_key(self, admin_with_ca: APIClient) -> None:
+        user = User.objects.create_user(username='smallkeyuser', password='pass123')
+        response = admin_with_ca.post('/api/admin/pki/client-certs/', {
+            'user_id': user.pk,
+            'key_size': 2048,
+        }, format='json')
+        assert_that(response.status_code, equal_to(status.HTTP_400_BAD_REQUEST))
+        assert_that(response.data['error'], contains_string('(3072, 4096)'))
 
     def test_create_ca_non_integer_key_size(self, admin_api_client: APIClient) -> None:
         """Test that non-integer key_size is rejected."""
@@ -502,7 +529,7 @@ def admin_with_ca(admin_api_client: APIClient) -> APIClient:
     admin_api_client.post('/api/admin/pki/ca/', {
         'common_name': 'Test CA',
         'validity_days': 3650,
-        'key_size': 2048,
+        'key_size': 3072,
     }, format='json')
     return admin_api_client
 
@@ -522,7 +549,7 @@ class TestServerCertificateAPI:
         response = admin_with_ca.post('/api/admin/pki/server-cert/', {
             'common_name': 'myserver.local',
             'validity_days': 365,
-            'key_size': 2048,
+            'key_size': 3072,
             'san_entries': ['myserver.local', '192.168.1.10'],
         }, format='json')
         assert_that(response.status_code, equal_to(status.HTTP_201_CREATED))
@@ -531,7 +558,7 @@ class TestServerCertificateAPI:
         assert_that(response.data['is_active'], is_(True))
         assert_that(response.data['san_entries'], has_item('myserver.local'))
         assert_that(response.data['san_entries'], has_item('192.168.1.10'))
-        assert_that(response.data['key_size'], equal_to(2048))
+        assert_that(response.data['key_size'], equal_to(3072))
         assert_that(response.data['issuing_ca_name'], equal_to('Test CA'))
 
     def test_create_server_cert_no_ca(self, admin_api_client: APIClient) -> None:
@@ -556,7 +583,7 @@ class TestServerCertificateAPI:
         response = admin_with_ca.post('/api/admin/pki/server-cert/', {
             'common_name': 'myserver',
             'san_entries': ['tracks.lan:8883'],
-            'key_size': 2048,
+            'key_size': 3072,
         }, format='json')
         assert_that(response.status_code, equal_to(status.HTTP_400_BAD_REQUEST))
         assert_that(response.data['error'], contains_string('without a port'))
@@ -567,7 +594,7 @@ class TestServerCertificateAPI:
             'common_name': 'myserver',
             'san_entries': ['myserver'],
             'validity_days': 36500,
-            'key_size': 2048,
+            'key_size': 3072,
         }, format='json')
         assert_that(response.status_code, equal_to(status.HTTP_400_BAD_REQUEST))
         assert_that(response.data['error'], contains_string('renew the CA'))
@@ -605,14 +632,14 @@ class TestServerCertificateAPI:
         resp1 = admin_with_ca.post('/api/admin/pki/server-cert/', {
             'common_name': 'server1',
             'san_entries': ['server1'],
-            'key_size': 2048,
+            'key_size': 3072,
         }, format='json')
         cert1_id = resp1.data['id']
 
         resp2 = admin_with_ca.post('/api/admin/pki/server-cert/', {
             'common_name': 'server2',
             'san_entries': ['server2'],
-            'key_size': 2048,
+            'key_size': 3072,
         }, format='json')
         assert_that(resp2.status_code, equal_to(status.HTTP_201_CREATED))
 
@@ -627,7 +654,7 @@ class TestServerCertificateAPI:
         admin_with_ca.post('/api/admin/pki/server-cert/', {
             'common_name': 'active-server',
             'san_entries': ['active-server'],
-            'key_size': 2048,
+            'key_size': 3072,
         }, format='json')
         response = admin_with_ca.get('/api/admin/pki/server-cert/active/')
         assert_that(response.status_code, equal_to(status.HTTP_200_OK))
@@ -643,7 +670,7 @@ class TestServerCertificateAPI:
         resp = admin_with_ca.post('/api/admin/pki/server-cert/', {
             'common_name': 'to-deactivate',
             'san_entries': ['to-deactivate'],
-            'key_size': 2048,
+            'key_size': 3072,
         }, format='json')
         cert_id = resp.data['id']
 
@@ -658,7 +685,7 @@ class TestServerCertificateAPI:
         resp = admin_with_ca.post('/api/admin/pki/server-cert/', {
             'common_name': 'inactive',
             'san_entries': ['inactive'],
-            'key_size': 2048,
+            'key_size': 3072,
         }, format='json')
         cert_id = resp.data['id']
         admin_with_ca.delete(f'/api/admin/pki/server-cert/{cert_id}/')
@@ -676,7 +703,7 @@ class TestServerCertificateAPI:
         resp = admin_with_ca.post('/api/admin/pki/server-cert/', {
             'common_name': 'dl-test',
             'san_entries': ['dl-test'],
-            'key_size': 2048,
+            'key_size': 3072,
         }, format='json')
         cert_id = resp.data['id']
 
@@ -696,7 +723,7 @@ class TestServerCertificateAPI:
         resp = admin_with_ca.post('/api/admin/pki/server-cert/', {
             'common_name': 'to-expunge',
             'san_entries': ['to-expunge'],
-            'key_size': 2048,
+            'key_size': 3072,
         }, format='json')
         cert_id = resp.data['id']
         admin_with_ca.delete(f'/api/admin/pki/server-cert/{cert_id}/')
@@ -710,7 +737,7 @@ class TestServerCertificateAPI:
         resp = admin_with_ca.post('/api/admin/pki/server-cert/', {
             'common_name': 'active-cert',
             'san_entries': ['active-cert'],
-            'key_size': 2048,
+            'key_size': 3072,
         }, format='json')
         cert_id = resp.data['id']
 
@@ -727,12 +754,12 @@ class TestServerCertificateAPI:
         admin_with_ca.post('/api/admin/pki/server-cert/', {
             'common_name': 'cert1',
             'san_entries': ['cert1'],
-            'key_size': 2048,
+            'key_size': 3072,
         }, format='json')
         admin_with_ca.post('/api/admin/pki/server-cert/', {
             'common_name': 'cert2',
             'san_entries': ['cert2'],
-            'key_size': 2048,
+            'key_size': 3072,
         }, format='json')
 
         response = admin_with_ca.get('/api/admin/pki/server-cert/')
@@ -954,13 +981,13 @@ class TestClientCertificateDownload:
         """Helper that creates a CA and a client cert, returns the cert ID."""
         admin_api_client.post(
             '/api/admin/pki/ca/',
-            {'common_name': 'DL CA', 'key_size': 2048},
+            {'common_name': 'DL CA', 'key_size': 3072},
             format='json',
         )
         user = User.objects.create_user(username='dluser', password='pass123')
         resp = admin_api_client.post(
             '/api/admin/pki/client-certs/',
-            {'user_id': user.pk, 'key_size': 2048},
+            {'user_id': user.pk, 'key_size': 3072},
             format='json',
         )
         return resp.data['id']
@@ -1063,7 +1090,7 @@ class TestClientCertificateAPI:
         user = User.objects.create_user(username='certtest', password='pass123')
         response = admin_with_ca.post('/api/admin/pki/client-certs/', {
             'user_id': user.pk,
-            'key_size': 2048,
+            'key_size': 3072,
         }, format='json')
         assert_that(response.status_code, equal_to(status.HTTP_201_CREATED))
         assert_that(response.data, has_key('id'))
@@ -1086,7 +1113,7 @@ class TestClientCertificateAPI:
     ) -> None:
         """Test creating client cert without user_id returns 400."""
         response = admin_with_ca.post('/api/admin/pki/client-certs/', {
-            'key_size': 2048,
+            'key_size': 3072,
         }, format='json')
         assert_that(response.status_code, equal_to(status.HTTP_400_BAD_REQUEST))
         assert_that(response.data['error'], contains_string('user_id'))
@@ -1097,7 +1124,7 @@ class TestClientCertificateAPI:
         """Test creating client cert with nonexistent user_id returns 404."""
         response = admin_with_ca.post('/api/admin/pki/client-certs/', {
             'user_id': 99999,
-            'key_size': 2048,
+            'key_size': 3072,
         }, format='json')
         assert_that(response.status_code, equal_to(status.HTTP_404_NOT_FOUND))
         assert_that(response.data['error'], contains_string('user ID'))
@@ -1108,7 +1135,7 @@ class TestClientCertificateAPI:
         response = admin_with_ca.post('/api/admin/pki/client-certs/', {
             'user_id': user.pk,
             'validity_days': 36500,
-            'key_size': 2048,
+            'key_size': 3072,
         }, format='json')
         assert_that(response.status_code, equal_to(status.HTTP_400_BAD_REQUEST))
         assert_that(response.data['error'], contains_string('renew the CA'))
@@ -1168,7 +1195,7 @@ class TestClientCertificateAPI:
         )
         resp = client.post('/api/admin/pki/client-certs/', {
             'user_id': user.pk,
-            'key_size': 2048,
+            'key_size': 3072,
         }, format='json')
         return resp.data['id']
 
@@ -1258,7 +1285,7 @@ class TestCRLViewSetAPI:
         user = User.objects.create_user(username='crluser', password='pass123')
         resp = admin_with_ca.post('/api/admin/pki/client-certs/', {
             'user_id': user.pk,
-            'key_size': 2048,
+            'key_size': 3072,
         }, format='json')
         cert_id = resp.data['id']
         admin_with_ca.post(f'/api/admin/pki/client-certs/{cert_id}/revoke/')

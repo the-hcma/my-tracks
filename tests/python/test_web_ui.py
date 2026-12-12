@@ -1421,7 +1421,7 @@ class TestAdminPanelPKI:
                 "form_type": "generate_ca",
                 "ca_common_name": "My\u200bCA",
                 "ca_validity_days": "365",
-                "ca_key_size": "2048",
+                "ca_key_size": "3072",
             },
         )
         from app.models import CertificateAuthority
@@ -1568,13 +1568,13 @@ class TestAdminPanelPKI:
                 "form_type": "generate_ca",
                 "ca_common_name": "Small Key CA",
                 "ca_validity_days": "365",
-                "ca_key_size": "2048",
+                "ca_key_size": "3072",
             },
         )
 
         ca = CertificateAuthority.objects.filter(is_active=True).first()
         assert_that(ca, is_(not_none()))
-        assert_that(cast(Any, ca).key_size, equal_to(2048))
+        assert_that(cast(Any, ca).key_size, equal_to(3072))
 
     def test_generate_ca_default_key_size(self, admin_logged_in_client: Client) -> None:
         """Generating CA without key size should default to 4096."""
@@ -1607,6 +1607,22 @@ class TestAdminPanelPKI:
         content = response.content.decode("utf-8")
         assert_that(content, contains_string("Key size must be one of"))
 
+    def test_generate_ca_refuses_a_2048_bit_key(self, admin_logged_in_client: Client) -> None:
+        from app.models import CertificateAuthority
+
+        response = admin_logged_in_client.post(
+            "/admin-panel/",
+            {
+                "form_type": "generate_ca",
+                "ca_common_name": "Small Key CA",
+                "ca_validity_days": "365",
+                "ca_key_size": "2048",
+            },
+        )
+        content = response.content.decode("utf-8")
+        assert_that(content, contains_string("Key size must be one of (3072, 4096)"))
+        assert_that(CertificateAuthority.objects.count(), equal_to(0))
+
     def test_active_ca_shows_key_size(self, admin_logged_in_client: Client) -> None:
         """Active CA details should display the key size."""
         admin_logged_in_client.post(
@@ -1631,13 +1647,13 @@ class TestAdminPanelPKI:
                 "form_type": "generate_ca",
                 "ca_common_name": "History Key CA",
                 "ca_validity_days": "365",
-                "ca_key_size": "2048",
+                "ca_key_size": "3072",
             },
         )
 
         response = admin_logged_in_client.get("/admin-panel/")
         content = response.content.decode("utf-8")
-        assert_that(content, contains_string("2048-bit"))
+        assert_that(content, contains_string("3072-bit"))
 
 
 @pytest.mark.django_db
@@ -1652,7 +1668,7 @@ class TestAdminPanelServerCert:
                 "form_type": "generate_ca",
                 "ca_common_name": "Test CA",
                 "ca_validity_days": "3650",
-                "ca_key_size": "2048",
+                "ca_key_size": "3072",
             },
         )
 
@@ -1696,7 +1712,7 @@ class TestAdminPanelServerCert:
                 "form_type": "generate_server_cert",
                 "sc_common_name": "myserver.local",
                 "sc_validity_days": "365",
-                "sc_key_size": "2048",
+                "sc_key_size": "3072",
                 "sc_san_entries": "myserver.local, 192.168.1.10",
             },
         )
@@ -1708,6 +1724,33 @@ class TestAdminPanelServerCert:
         assert_that(sc, is_(not_none()))
         assert_that(cast(Any, sc).common_name, equal_to("myserver.local"))
 
+    def test_no_form_offers_2048(self, admin_logged_in_client: Client) -> None:
+        """The CA, server and client forms all render once a CA exists, and none lists 2048."""
+        self._create_ca(admin_logged_in_client)
+        content = admin_logged_in_client.get("/admin-panel/").content.decode("utf-8")
+        for select_id in ("id_ca_key_size", "id_sc_key_size", "id_cc_key_size"):
+            start = content.index(f'id="{select_id}"')
+            options = content[start : content.index("</select>", start)]
+            assert_that(options, contains_string('<option value="3072">3072</option>'))
+            assert_that(options, is_not(contains_string('value="2048"')))
+
+    def test_server_cert_form_refuses_a_2048_bit_key(self, admin_logged_in_client: Client) -> None:
+        from app.models import ServerCertificate
+
+        self._create_ca(admin_logged_in_client)
+        response = admin_logged_in_client.post(
+            "/admin-panel/",
+            {
+                "form_type": "generate_server_cert",
+                "sc_common_name": "small.local",
+                "sc_validity_days": "365",
+                "sc_key_size": "2048",
+                "sc_san_entries": "small.local",
+            },
+        )
+        assert_that(response.content.decode("utf-8"), contains_string("Key size must be one of (3072, 4096)"))
+        assert_that(ServerCertificate.objects.count(), equal_to(0))
+
     def test_active_server_cert_details(self, admin_logged_in_client: Client) -> None:
         """After generating, the active server cert details should appear."""
         self._create_ca(admin_logged_in_client)
@@ -1717,7 +1760,7 @@ class TestAdminPanelServerCert:
                 "form_type": "generate_server_cert",
                 "sc_common_name": "display-test.local",
                 "sc_validity_days": "365",
-                "sc_key_size": "2048",
+                "sc_key_size": "3072",
                 "sc_san_entries": "display-test.local, 10.0.1.5",
             },
         )
@@ -1773,7 +1816,7 @@ class TestAdminPanelServerCert:
                 "form_type": "generate_server_cert",
                 "sc_common_name": "myserver",
                 "sc_validity_days": "365",
-                "sc_key_size": "2048",
+                "sc_key_size": "3072",
                 "sc_san_entries": "",
             },
         )
@@ -1810,7 +1853,7 @@ class TestAdminPanelServerCert:
                 "form_type": "generate_server_cert",
                 "sc_common_name": "first-server",
                 "sc_validity_days": "365",
-                "sc_key_size": "2048",
+                "sc_key_size": "3072",
                 "sc_san_entries": "first-server",
             },
         )
@@ -1823,7 +1866,7 @@ class TestAdminPanelServerCert:
                 "form_type": "generate_server_cert",
                 "sc_common_name": "second-server",
                 "sc_validity_days": "365",
-                "sc_key_size": "2048",
+                "sc_key_size": "3072",
                 "sc_san_entries": "second-server",
             },
         )
@@ -1841,7 +1884,7 @@ class TestAdminPanelServerCert:
                 "form_type": "generate_server_cert",
                 "sc_common_name": "history-server",
                 "sc_validity_days": "365",
-                "sc_key_size": "2048",
+                "sc_key_size": "3072",
                 "sc_san_entries": "history-server",
             },
         )
@@ -1862,7 +1905,7 @@ class TestAdminPanelServerCert:
                 "form_type": "generate_server_cert",
                 "sc_common_name": "old-server",
                 "sc_validity_days": "365",
-                "sc_key_size": "2048",
+                "sc_key_size": "3072",
                 "sc_san_entries": "old-server",
             },
         )
@@ -1872,7 +1915,7 @@ class TestAdminPanelServerCert:
                 "form_type": "generate_server_cert",
                 "sc_common_name": "new-server",
                 "sc_validity_days": "365",
-                "sc_key_size": "2048",
+                "sc_key_size": "3072",
                 "sc_san_entries": "new-server",
             },
         )
@@ -1902,7 +1945,7 @@ class TestAdminPanelServerCert:
                 "form_type": "generate_server_cert",
                 "sc_common_name": "active-server",
                 "sc_validity_days": "365",
-                "sc_key_size": "2048",
+                "sc_key_size": "3072",
                 "sc_san_entries": "active-server",
             },
         )
@@ -1953,7 +1996,7 @@ class TestAdminPanelServerCert:
                 "form_type": "generate_server_cert",
                 "sc_common_name": "myserver",
                 "sc_validity_days": "365",
-                "sc_key_size": "2048",
+                "sc_key_size": "3072",
                 "sc_san_entries": "10.0.0.1, 192.168.1.1",
             },
             SERVER_NAME="mytracks.example.com",
@@ -1981,7 +2024,7 @@ class TestAdminPanelServerCert:
                 "form_type": "generate_server_cert",
                 "sc_common_name": "myserver",
                 "sc_validity_days": "365",
-                "sc_key_size": "2048",
+                "sc_key_size": "3072",
                 "sc_san_entries": "testserver, 10.0.0.1",
             },
         )
@@ -2002,7 +2045,7 @@ class TestAdminPanelServerCert:
                 "form_type": "generate_server_cert",
                 "sc_common_name": "mqtt.hcma.info",
                 "sc_validity_days": "365",
-                "sc_key_size": "2048",
+                "sc_key_size": "3072",
                 # Deliberately omit the CN from the SAN list
                 "sc_san_entries": "192.168.1.10",
             },
@@ -2026,7 +2069,7 @@ class TestAdminPanelServerCert:
                 "form_type": "generate_server_cert",
                 "sc_common_name": "My Tracks Server",
                 "sc_validity_days": "365",
-                "sc_key_size": "2048",
+                "sc_key_size": "3072",
                 "sc_san_entries": "192.168.1.10",
             },
         )
@@ -2052,7 +2095,7 @@ class TestAdminPanelServerCert:
                 "form_type": "generate_server_cert",
                 "sc_common_name": "mqtt.hcma.info",
                 "sc_validity_days": "36500",
-                "sc_key_size": "2048",
+                "sc_key_size": "3072",
                 "sc_san_entries": "mqtt.hcma.info",
             },
         )
@@ -2074,7 +2117,7 @@ class TestAdminPanelServerCert:
                 "form_type": "generate_server_cert",
                 "sc_common_name": "mqtt.hcma.info",
                 "sc_validity_days": "365",
-                "sc_key_size": "2048",
+                "sc_key_size": "3072",
                 "sc_san_entries": "mqtt.hcma.info, 192.168.1.10",
             },
         )
@@ -2105,7 +2148,7 @@ class TestAdminPanelClientCert:
                 "form_type": "generate_ca",
                 "ca_common_name": "Test CA",
                 "ca_validity_days": "3650",
-                "ca_key_size": "2048",
+                "ca_key_size": "3072",
             },
         )
 
@@ -2154,7 +2197,7 @@ class TestAdminPanelClientCert:
                 "form_type": "issue_client_cert",
                 "cc_user_id": str(user.pk),
                 "cc_validity_days": "365",
-                "cc_key_size": "2048",
+                "cc_key_size": "3072",
             },
         )
         assert_that(response.status_code, equal_to(status.HTTP_200_OK))
@@ -2175,12 +2218,29 @@ class TestAdminPanelClientCert:
                 "form_type": "issue_client_cert",
                 "cc_user_id": str(user.pk),
                 "cc_validity_days": "36500",
-                "cc_key_size": "2048",
+                "cc_key_size": "3072",
             },
         )
         content = response.content.decode("utf-8")
         assert_that(content, contains_string("renew the CA"))
         assert_that(content, is_not(contains_string("must be a number")))
+
+    def test_client_cert_form_refuses_a_2048_bit_key(self, admin_logged_in_client: Client) -> None:
+        from app.models import ClientCertificate
+
+        self._create_ca(admin_logged_in_client)
+        user = self._create_user()
+        response = admin_logged_in_client.post(
+            "/admin-panel/",
+            {
+                "form_type": "issue_client_cert",
+                "cc_user_id": str(user.pk),
+                "cc_validity_days": "365",
+                "cc_key_size": "2048",
+            },
+        )
+        assert_that(response.content.decode("utf-8"), contains_string("Key size must be one of (3072, 4096)"))
+        assert_that(ClientCertificate.objects.filter(user=user).count(), equal_to(0))
 
     def test_issue_cert_without_user_selection(self, admin_logged_in_client: Client) -> None:
         """Issuing a cert without selecting a user should show an error."""
@@ -2191,7 +2251,7 @@ class TestAdminPanelClientCert:
                 "form_type": "issue_client_cert",
                 "cc_user_id": "",
                 "cc_validity_days": "365",
-                "cc_key_size": "2048",
+                "cc_key_size": "3072",
             },
         )
         content = response.content.decode("utf-8")
@@ -2206,7 +2266,7 @@ class TestAdminPanelClientCert:
                 "form_type": "issue_client_cert",
                 "cc_user_id": str(user.pk),
                 "cc_validity_days": "365",
-                "cc_key_size": "2048",
+                "cc_key_size": "3072",
             },
         )
         content = response.content.decode("utf-8")
@@ -2225,7 +2285,7 @@ class TestAdminPanelClientCert:
                 "form_type": "issue_client_cert",
                 "cc_user_id": str(user.pk),
                 "cc_validity_days": "365",
-                "cc_key_size": "2048",
+                "cc_key_size": "3072",
             },
         )
         first = ClientCertificate.objects.get(user=user, is_active=True)
@@ -2236,7 +2296,7 @@ class TestAdminPanelClientCert:
                 "form_type": "issue_client_cert",
                 "cc_user_id": str(user.pk),
                 "cc_validity_days": "365",
-                "cc_key_size": "2048",
+                "cc_key_size": "3072",
             },
         )
         first.refresh_from_db()
@@ -2254,7 +2314,7 @@ class TestAdminPanelClientCert:
                 "form_type": "issue_client_cert",
                 "cc_user_id": str(user.pk),
                 "cc_validity_days": "365",
-                "cc_key_size": "2048",
+                "cc_key_size": "3072",
             },
         )
 
@@ -2275,7 +2335,7 @@ class TestAdminPanelClientCert:
                 "form_type": "issue_client_cert",
                 "cc_user_id": str(user.pk),
                 "cc_validity_days": "365",
-                "cc_key_size": "2048",
+                "cc_key_size": "3072",
             },
         )
         cert = ClientCertificate.objects.get(user=user, is_active=True)
@@ -2307,7 +2367,7 @@ class TestAdminPanelClientCert:
                 "form_type": "issue_client_cert",
                 "cc_user_id": str(user.pk),
                 "cc_validity_days": "365",
-                "cc_key_size": "2048",
+                "cc_key_size": "3072",
             },
         )
         cert = ClientCertificate.objects.get(user=user, is_active=True)
@@ -2341,7 +2401,7 @@ class TestAdminPanelClientCert:
                 "form_type": "issue_client_cert",
                 "cc_user_id": str(user.pk),
                 "cc_validity_days": "365",
-                "cc_key_size": "2048",
+                "cc_key_size": "3072",
             },
         )
         cert = ClientCertificate.objects.get(user=user)
@@ -2376,7 +2436,7 @@ class TestAdminPanelClientCert:
                 "form_type": "issue_client_cert",
                 "cc_user_id": str(user.pk),
                 "cc_validity_days": "365",
-                "cc_key_size": "2048",
+                "cc_key_size": "3072",
             },
         )
         cert = ClientCertificate.objects.get(user=user, is_active=True)
@@ -2409,7 +2469,7 @@ class TestAdminPanelClientCert:
                 "form_type": "issue_client_cert",
                 "cc_user_id": str(user.pk),
                 "cc_validity_days": "abc",
-                "cc_key_size": "2048",
+                "cc_key_size": "3072",
             },
         )
         content = response.content.decode("utf-8")
@@ -2440,7 +2500,7 @@ class TestAdminPanelClientCert:
                 "form_type": "issue_client_cert",
                 "cc_user_id": "99999",
                 "cc_validity_days": "365",
-                "cc_key_size": "2048",
+                "cc_key_size": "3072",
             },
         )
         content = response.content.decode("utf-8")
@@ -2456,7 +2516,7 @@ class TestAdminPanelClientCert:
                 "form_type": "issue_client_cert",
                 "cc_user_id": str(user.pk),
                 "cc_validity_days": "365",
-                "cc_key_size": "2048",
+                "cc_key_size": "3072",
             },
         )
 
@@ -2477,7 +2537,7 @@ class TestAdminPanelCRL:
                 "form_type": "generate_ca",
                 "ca_common_name": "CRL Test CA",
                 "ca_validity_days": "3650",
-                "ca_key_size": "2048",
+                "ca_key_size": "3072",
             },
         )
 
@@ -2493,7 +2553,7 @@ class TestAdminPanelCRL:
                 "form_type": "issue_client_cert",
                 "cc_user_id": str(user.pk),
                 "cc_validity_days": "365",
-                "cc_key_size": "2048",
+                "cc_key_size": "3072",
             },
         )
         cert = ClientCertificate.objects.get(user=user, is_active=True)

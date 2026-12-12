@@ -52,7 +52,7 @@ from .models import (
 )
 from .mqtt.commands import Command, CommandPublisher
 from .pki import (
-    ALLOWED_KEY_SIZES,
+    ISSUABLE_KEY_SIZES,
     decrypt_private_key,
     encrypt_private_key,
     generate_ca_certificate,
@@ -1216,9 +1216,9 @@ class CertificateAuthorityViewSet(viewsets.ViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if key_size not in ALLOWED_KEY_SIZES:
+        if key_size not in ISSUABLE_KEY_SIZES:
             return Response(
-                {"error": f"Expected key_size in {ALLOWED_KEY_SIZES}, got {key_size}"},
+                {"error": f"Expected key_size in {ISSUABLE_KEY_SIZES}, got {key_size}"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -1366,9 +1366,9 @@ class ServerCertificateViewSet(viewsets.ViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if key_size not in ALLOWED_KEY_SIZES:
+        if key_size not in ISSUABLE_KEY_SIZES:
             return Response(
-                {"error": f"Expected key_size in {ALLOWED_KEY_SIZES}, got {key_size}"},
+                {"error": f"Expected key_size in {ISSUABLE_KEY_SIZES}, got {key_size}"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -1579,9 +1579,9 @@ class ClientCertificateViewSet(viewsets.ViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if key_size not in ALLOWED_KEY_SIZES:
+        if key_size not in ISSUABLE_KEY_SIZES:
             return Response(
-                {"error": f"Expected key_size in {ALLOWED_KEY_SIZES}, got {key_size}"},
+                {"error": f"Expected key_size in {ISSUABLE_KEY_SIZES}, got {key_size}"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 

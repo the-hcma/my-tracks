@@ -33,9 +33,9 @@ from tiny_pki import secrets as tiny_pki_secrets
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "ALLOWED_KEY_SIZES",
     "DEFAULT_CA_VALIDITY_DAYS",
     "DEFAULT_CERT_VALIDITY_DAYS",
+    "ISSUABLE_KEY_SIZES",
     "VALIDITY_PRESETS",
     "ValidityChoice",
     "decrypt_private_key",
@@ -53,6 +53,12 @@ DEFAULT_CA_VALIDITY_DAYS = 3650
 DEFAULT_CERT_VALIDITY_DAYS = 1825
 
 DEFAULT_KEY_SIZE = 4096
+
+# The smallest RSA key this app issues. tiny-pki still accepts 2048 (and so do the library wrappers below, which
+# tests use for speed), but the admin forms and API only offer sizes at or above this floor.
+MIN_KEY_SIZE = 3072
+
+ISSUABLE_KEY_SIZES: tuple[int, ...] = tuple(size for size in ALLOWED_KEY_SIZES if size >= MIN_KEY_SIZE)
 
 ORGANIZATION_NAME = "My Tracks"
 
