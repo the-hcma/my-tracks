@@ -70,7 +70,14 @@ import { getPreferredTheme, setTheme, toggleTheme } from './theme';
 import { boundFetch, clampHistoricToDate, collapseLocations, defaultHistoricDateRange, extractResultsList, formatDwellDuration, formatDwellHoverHtml, formatLatLonCoordinate, formatLatLonPair, formatMinutesAsTime, getTodayDateString, historicDatesAfterSameDayToggle, historicFetchResolutionSeconds, historicPeriodToTimestamps, HISTORIC_MAX_SPAN_DAYS, HISTORIC_WARN_SPAN_DAYS, inclusiveDaySpan, prepareHistoricTripLocations, restoredHistoricPeriodFromSavedState, selectStablePaletteColor, tripSnapshotMaxPoints, withFetchTimeout } from './utils';
 import { formatActivityLogMeta } from './locationMeta';
 import { googleMapsPopupLinkHtml, setPopupContentKeepingLinkFocus } from './googleMaps';
-import { attachGoogleMapsActionsToEntry, hideLocationContextMenu, isLocationContextMenuOpen, showLocationContextMenuForMarker } from './locationContextMenu';
+import {
+    appendInsideLogEntrySelect,
+    attachGoogleMapsActionsToEntry,
+    hideLocationContextMenu,
+    isLocationContextMenuOpen,
+    showLocationContextMenuForMarker,
+    wrapLogEntrySelectionControl,
+} from './locationContextMenu';
 import {
     compareLocationsByReportTimeDesc,
     formatFixObservedLogLine,
@@ -158,7 +165,9 @@ function decorateActivityLogEntryForAccuracy(entry: HTMLElement, loc: TrackLocat
     const pill = document.createElement('span');
     pill.className = 'log-low-accuracy-pill';
     pill.textContent = 'Low GPS accuracy';
-    entry.appendChild(pill);
+    // Prefer the selection control so the pill stays inside the clickable/keyboard target
+    // when decorate runs after wrapLogEntrySelectionControl (#1434).
+    appendInsideLogEntrySelect(entry, pill);
 }
 
 function locationTimestampUnix(loc: TrackLocation): number {
@@ -1004,13 +1013,16 @@ function attachLocationSelectionToEntry(entry: HTMLElement, location: TrackLocat
     entry.dataset.locationKey = locationKey;
     entry.dataset.deviceName = location.device_name || selectedDevice || 'Unknown';
     entry.dataset.ts = String(locationReportedAtUnix(location));
-    entry.tabIndex = 0;
-    entry.setAttribute('role', 'button');
-    entry.setAttribute('aria-label', 'Toggle highlight for this location on the map');
-    entry.addEventListener('click', () => {
+
+    // Selection control and the Google Maps link are siblings: a nested link inside
+    // role="button" is presentational under ARIA and may not expose its name (#1434).
+    const select = wrapLogEntrySelectionControl(entry);
+    select.setAttribute('aria-label', 'Toggle highlight for this location on the map');
+
+    select.addEventListener('click', () => {
         selectLocation(locationKey, { focusMarker: true, openPopup: true, fallbackLocation: location });
     });
-    entry.addEventListener('keydown', (event: KeyboardEvent) => {
+    select.addEventListener('keydown', (event: KeyboardEvent) => {
         if (event.key !== 'Enter' && event.key !== ' ') {
             return;
         }
