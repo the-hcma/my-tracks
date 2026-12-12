@@ -8,6 +8,32 @@ import { configureGoogleMapsLink, googleMapsUrl, OPEN_IN_GOOGLE_MAPS_LABEL } fro
 
 type Coordinate = string | number;
 
+/** Class on the activity-log selection control (sibling of `.log-map-link`). */
+export const LOG_ENTRY_SELECT_CLASS = 'log-entry-select';
+
+/**
+ * Move the row's existing children into a new `role="button"` selection control and
+ * append that control to the entry. Call before attaching the Google Maps link so the
+ * link can sit as a sibling instead of a presentational child of the button.
+ */
+export function wrapLogEntrySelectionControl(entry: HTMLElement): HTMLElement {
+    const select = document.createElement('div');
+    select.className = LOG_ENTRY_SELECT_CLASS;
+    select.tabIndex = 0;
+    select.setAttribute('role', 'button');
+    while (entry.firstChild) {
+        select.appendChild(entry.firstChild);
+    }
+    entry.appendChild(select);
+    return select;
+}
+
+/** Append into the selection control when present, otherwise onto the entry itself. */
+export function appendInsideLogEntrySelect(entry: HTMLElement, node: Node): void {
+    const select = entry.querySelector<HTMLElement>(`:scope > .${LOG_ENTRY_SELECT_CLASS}`);
+    (select ?? entry).appendChild(node);
+}
+
 /** How long after the finger lifts a long-press still swallows the click that follows it. */
 export const FIRED_RESET_DELAY_MS = 600;
 
@@ -259,9 +285,10 @@ export function attachLongPress(
 }
 
 /**
- * Add a map-pin link at the start of an activity log row, plus right-click and long-press
- * handlers that open the context menu. The link does not trigger the row's own
- * click / Enter-Space selection. Does nothing when the coordinates are unusable.
+ * Add a map-pin link as a sibling of the row's selection control (`role="button"`), plus
+ * right-click and long-press handlers that open the context menu. The link must not be a
+ * descendant of the button role (ARIA presentational children). Does nothing when the
+ * coordinates are unusable.
  */
 export function attachGoogleMapsActionsToEntry(entry: HTMLElement, latitude: Coordinate, longitude: Coordinate): void {
     const url = googleMapsUrl(latitude, longitude);
@@ -276,7 +303,8 @@ export function attachGoogleMapsActionsToEntry(entry: HTMLElement, latitude: Coo
     configureGoogleMapsLink(link, url);
     link.addEventListener('click', (event) => event.stopPropagation());
     link.addEventListener('keydown', (event) => {
-        // Only Enter and Space activate the row; let Escape and other keys reach the document handler.
+        // Stop Enter/Space from bubbling to the row or document; Escape and other keys
+        // still reach document handlers (e.g. to dismiss the context menu).
         if (event.key === 'Enter' || event.key === ' ') {
             event.stopPropagation();
         }

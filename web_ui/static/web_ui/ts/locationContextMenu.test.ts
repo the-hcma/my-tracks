@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+    appendInsideLogEntrySelect,
     attachGoogleMapsActionsToEntry,
     attachLongPress,
     hideLocationContextMenu,
     isLocationContextMenuOpen,
     FIRED_RESET_DELAY_MS,
+    LOG_ENTRY_SELECT_CLASS,
     LONG_PRESS_DELAY_MS,
     MENU_ARM_DELAY_MS,
     showLocationContextMenu,
     showLocationContextMenuForMarker,
+    wrapLogEntrySelectionControl,
 } from './locationContextMenu';
 
 const MENU = '.location-context-menu';
@@ -310,21 +313,77 @@ describe('attachLongPress', () => {
     });
 });
 
+describe('wrapLogEntrySelectionControl', () => {
+    it('moves existing children into a single role=button control', () => {
+        const row = document.createElement('div');
+        row.className = 'log-entry';
+        const note = document.createElement('div');
+        note.className = 'log-fix-note';
+        note.textContent = 'fix note';
+        row.appendChild(document.createTextNode('row text'));
+        row.appendChild(note);
+        document.body.appendChild(row);
+
+        const select = wrapLogEntrySelectionControl(row);
+        expect(select.className).toBe(LOG_ENTRY_SELECT_CLASS);
+        expect(select.getAttribute('role')).toBe('button');
+        expect(select.tabIndex).toBe(0);
+        expect(row.children).toHaveLength(1);
+        expect(row.firstElementChild).toBe(select);
+        expect(select.textContent).toContain('row text');
+        expect(select.querySelector('.log-fix-note')).toBe(note);
+        expect(row.querySelectorAll('[role="button"]')).toHaveLength(1);
+        row.remove();
+    });
+
+    it('keeps a late-appended accuracy pill inside the selection control', () => {
+        const row = document.createElement('div');
+        row.className = 'log-entry';
+        row.textContent = 'row text';
+        document.body.appendChild(row);
+        const select = wrapLogEntrySelectionControl(row);
+        const pill = document.createElement('span');
+        pill.className = 'log-low-accuracy-pill';
+        pill.textContent = 'Low GPS accuracy';
+        appendInsideLogEntrySelect(row, pill);
+        expect(select.contains(pill)).toBe(true);
+        expect(pill.parentElement).toBe(select);
+        row.remove();
+    });
+
+    it('appendInsideLogEntrySelect falls back to the entry when there is no select', () => {
+        const row = document.createElement('div');
+        row.className = 'log-entry';
+        document.body.appendChild(row);
+        const pill = document.createElement('span');
+        appendInsideLogEntrySelect(row, pill);
+        expect(pill.parentElement).toBe(row);
+        row.remove();
+    });
+});
+
 describe('attachGoogleMapsActionsToEntry', () => {
     function makeRow(): HTMLElement {
         const row = document.createElement('div');
+        row.className = 'log-entry';
         row.textContent = 'row text';
+        wrapLogEntrySelectionControl(row);
         document.body.appendChild(row);
         return row;
     }
 
-    it('prepends a pin link to the location', () => {
+    it('prepends a pin link as a sibling of the selection control', () => {
         const row = makeRow();
+        const select = row.querySelector(`.${LOG_ENTRY_SELECT_CLASS}`)!;
         attachGoogleMapsActionsToEntry(row, '40.5', '-74.25');
         const link = row.firstElementChild as HTMLAnchorElement;
         expect(link.className).toBe('log-map-link');
         expect(link.href).toBe('https://www.google.com/maps/search/?api=1&query=40.5,-74.25');
         expect(link.getAttribute('aria-label')).toBe('Open in Google Maps');
+        expect(select.contains(link)).toBe(false);
+        expect(link.nextElementSibling).toBe(select);
+        expect(select.querySelector('a')).toBeNull();
+        expect(row.querySelectorAll('[role="button"]')).toHaveLength(1);
     });
 
     it('does nothing for unusable coordinates', () => {
@@ -335,7 +394,7 @@ describe('attachGoogleMapsActionsToEntry', () => {
         expect(document.querySelector(MENU)).toBeNull();
     });
 
-    it('keeps link clicks and keys from reaching the row selection handlers', () => {
+    it('stops link clicks and Enter/Space from bubbling to the row', () => {
         const row = makeRow();
         const onClick = vi.fn();
         const onKeydown = vi.fn();

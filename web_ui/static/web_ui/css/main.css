@@ -202,22 +202,45 @@ a:hover {
 }
 
 .log-entry {
+    display: flex;
+    align-items: stretch;
+    gap: 0;
     background: var(--log-entry-bg);
     border-left: 3px solid var(--log-entry-border);
-    padding: 8px 12px;
+    padding: 0;
     margin: 5px 0;
     border-radius: 4px;
     font-size: 12px;
     font-family: 'Monaco', 'Courier New', monospace;
     white-space: nowrap;
     overflow-x: auto;
-    cursor: pointer;
     transition: opacity 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.log-entry:hover,
-.log-entry:focus-visible {
+.log-entry-select {
+    /* Grow with nowrap content so an inset focus ring stays in the scrollport
+       while overflow-x scrolls a long row (no :has(); firefox100). */
+    flex: 1 0 auto;
+    min-width: max-content;
+    /* Full left padding so rows without a map pin (unusable coords) are not flush to the border. */
+    padding: 8px 12px;
+    cursor: pointer;
+    outline: none;
+}
+
+.log-entry:has(> .log-map-link) .log-entry-select {
+    padding-left: 6px;
+}
+
+.log-entry:hover {
     box-shadow: 0 0 0 2px rgba(13, 110, 253, 0.45);
+    outline: none;
+}
+
+.log-entry-select:focus-visible {
+    /* Inset + content-sized control: keyboard-only, visible while scrolling,
+       and still distinct inside a selected row’s outer ring. */
+    box-shadow: inset 0 0 0 2px rgba(13, 110, 253, 0.45);
     outline: none;
 }
 
@@ -241,11 +264,14 @@ a:hover {
 }
 
 .log-map-link {
-    display: inline-block;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     min-width: 24px;
-    margin-right: 6px;
+    padding: 8px 6px 8px 12px;
     text-align: center;
     text-decoration: none;
+    flex-shrink: 0;
 }
 
 .location-context-menu {
@@ -1603,6 +1629,12 @@ body.my-tracks-live #friend-request-banner-root .friend-request-banner {
         font-size: 13px;
         white-space: normal;
         word-break: break-word;
+    }
+
+    .log-entry-select {
+        /* Allow wrapping rows to shrink; desktop keeps max-content for the focus ring. */
+        flex: 1 1 auto;
+        min-width: 0;
     }
 
     .log-meta {
