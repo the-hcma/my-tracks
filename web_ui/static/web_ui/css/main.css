@@ -1631,6 +1631,12 @@ body.my-tracks-live #friend-request-banner-root .friend-request-banner {
         word-break: break-word;
     }
 
+    .log-entry-select {
+        /* Allow wrapping rows to shrink; desktop keeps max-content for the focus ring. */
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+
     .log-meta {
         font-size: 12px;
     }
