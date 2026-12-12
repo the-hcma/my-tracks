@@ -248,6 +248,13 @@ a:hover {
     box-shadow: 0 0 0 2px rgba(13, 110, 253, 0.55);
 }
 
+.log-entry-selected:hover,
+.log-entry-selected:focus-within {
+    /* Match .log-entry:hover / :focus-within specificity so the stronger
+       selection ring is not replaced by the 0.45 focus/hover ring. */
+    box-shadow: 0 0 0 2px rgba(13, 110, 253, 0.55);
+}
+
 .log-entry-dimmed {
     opacity: 0.35;
 }
