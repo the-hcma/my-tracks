@@ -17,7 +17,7 @@ dependencies = [
     "amqtt[dollarsys]>=0.12.2",
     "autobahn>=26.11.2",
     "sqlalchemy>=2.1.9",  # amqtt.contrib/__init__ imports it unconditionally (needed for ReloadableExternalTLSListener)
-    "cryptography>=51.0.0",
+    "cryptography>=51.0.1",
     "dj-database-url>=3.1.2",
     "h2==4.4.1",
     "priority>=2.0.0",
@@ -38,7 +38,7 @@ dependencies = [
     "pytest-asyncio>=1.5.0",
     "shellcheck-py>=0.11.0.1",
     "pip-audit>=2.10.1",
-    "idna>=3.20",
+    "idna>=3.21",
     "certifi>=2026.11.20",
     "pathspec==1.1.1",
     "pip>=26.3",
