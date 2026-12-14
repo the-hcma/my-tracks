@@ -16,7 +16,7 @@ dependencies = [
     "typer>=0.29.3",
     "amqtt[dollarsys]>=0.12.2",
     "autobahn>=26.11.2",
-    "sqlalchemy>=2.1.9",  # amqtt.contrib/__init__ imports it unconditionally (needed for ReloadableExternalTLSListener)
+    "sqlalchemy>=2.1.10",  # amqtt.contrib/__init__ imports it unconditionally (needed for ReloadableExternalTLSListener)
     "cryptography>=51.0.1",
     "dj-database-url>=3.1.2",
     "h2==4.4.1",
@@ -27,7 +27,7 @@ dependencies = [
     "pyopenssl>=26.5.1",
     "ujson>=6.1.0",
     "charset-normalizer>=3.5.3",
-    "filelock>=4.3.2",
+    "filelock>=4.3.3",
     "librt>=0.17.0",
     "packaging>=26.4",
     "platformdirs>=4.14.9",
