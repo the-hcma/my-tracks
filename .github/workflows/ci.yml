@@ -1,21 +1,10 @@
 name: CI
 
 on:
-  # Run on every PR event and on direct pushes to feature branches.
-  # The push trigger catches cases where a branch is restacked without
-  # generating a new PR synchronize event. The guard job skips push CI when a
-  # pull_request workflow is already queued for the same SHA (see below).
+  # pull_request and merge_group cover PR updates. A push run is not used:
+  # a skipped push check can hide a failed required check on the same head.
   pull_request:
     types: [opened, reopened, synchronize, edited]
-    branches-ignore:
-      # Transitional: legacy Graphite restack bases (safe to remove after cleanup).
-      - '**/graphite-base/**'
-  push:
-    branches-ignore:
-      - main
-      - '**/graphite-base/**'
-      # GitHub merge queue temporary branches — use merge_group, not push.
-      - 'gh-readonly-queue/**'
   merge_group:
   schedule:
     # Weekly full suite — catches regressions between PRs.
@@ -32,6 +21,18 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.ref }}-${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}-${{ github.event.action || github.event_name }}
   cancel-in-progress: true
 jobs:
+  signed-commits:
+    name: Signed commits
+    permissions:
+      contents: read
+      pull-requests: read
+    # Pinned image (never -latest) recognized natively by actionlint 1.7.12 without
+    # requiring a consumer .github/actionlint.yaml allowlist entry (#928).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: the-hcma/repository-helpers/actions/check-signed-commits@612748d0daee7517097fdbb5bee7b4a00643f49f
+
   guard:
     permissions:
       contents: read
