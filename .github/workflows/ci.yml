@@ -1,21 +1,10 @@
 name: CI
 
 on:
-  # Run on every PR event and on direct pushes to feature branches.
-  # The push trigger catches cases where a branch is restacked without
-  # generating a new PR synchronize event. The guard job skips push CI when a
-  # pull_request workflow is already queued for the same SHA (see below).
+  # pull_request and merge_group cover PR updates. A push run is not used:
+  # a skipped push check can hide a failed required check on the same head.
   pull_request:
     types: [opened, reopened, synchronize, edited]
-    branches-ignore:
-      # Transitional: legacy Graphite restack bases (safe to remove after cleanup).
-      - '**/graphite-base/**'
-  push:
-    branches-ignore:
-      - main
-      - '**/graphite-base/**'
-      # GitHub merge queue temporary branches — use merge_group, not push.
-      - 'gh-readonly-queue/**'
   merge_group:
   schedule:
     # Weekly full suite — catches regressions between PRs.
@@ -23,15 +12,25 @@ on:
     - cron: '0 7 * * 4'
   workflow_dispatch:
 
-# Cancel in-progress reruns for the same trigger only. push and pull_request must
-# not share a group: cancel-in-progress would leave CANCELLED required checks on
-# the PR commit and block merge even when pull_request CI passed. pull_request
-# actions are also split (opened/synchronize vs edited) so review-bot description
-# patches do not cancel an in-flight test run for the same commit.
+# Cancel in-progress reruns for the same trigger only. pull_request actions are
+# split (opened/synchronize vs edited) so review-bot description patches do not
+# cancel an in-flight test run for the same commit.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.ref }}-${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}-${{ github.event.action || github.event_name }}
   cancel-in-progress: true
 jobs:
+  signed-commits:
+    name: Signed commits
+    permissions:
+      contents: read
+      pull-requests: read
+    # Pinned image (never -latest) recognized natively by actionlint 1.7.12 without
+    # requiring a consumer .github/actionlint.yaml allowlist entry (#928).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: the-hcma/repository-helpers/actions/check-signed-commits@612748d0daee7517097fdbb5bee7b4a00643f49f
+
   guard:
     permissions:
       contents: read
@@ -44,7 +43,7 @@ jobs:
       # Fetch PR state with automatic retries so transient GitHub API errors
       # (e.g. 504) don't fail the Guard job and block the merge queue.
       - id: pr-state
-        uses: nick-fields/retry@v4
+        uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -60,35 +59,14 @@ jobs:
 
       - id: set-skip
         env:
-          HEAD_REF: ${{ github.head_ref || github.ref_name }}
           PR_STATE: ${{ steps.pr-state.outputs.state }}
-          GH_TOKEN: ${{ github.token }}
         run: |
-          # Skip legacy Graphite MQ staging branches (transitional).
-          # Skip when the PR is already merged — a restack push after merge would
-          # otherwise trigger a redundant CI run on an already-validated diff.
-          if [[ "$HEAD_REF" == gtmq_merge_* ]] || [[ "$PR_STATE" == "MERGED" ]]; then
+          # Skip only when the triggering PR is already merged. A late event
+          # or a run that starts after the merge would otherwise repeat CI.
+          # A restacked next branch has its own open PR, so its CI still runs.
+          if [[ "$PR_STATE" == "MERGED" ]]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
-          fi
-
-
-          # Skip push CI when an open PR already covers this branch.
-          # GitHub always delivers pull_request synchronize for PR-head pushes;
-          # the push trigger is only for restacks without an open PR.
-          if [[ "${{ github.event_name }}" == "push" ]]; then
-            BRANCH="${GITHUB_REF#refs/heads/}"
-            PR_COUNT=0
-            if count="$(gh pr list --repo "$GITHUB_REPOSITORY" \
-                --head "$BRANCH" --state open \
-                --json number --jq 'length' 2>/dev/null)"; then
-              PR_COUNT="$count"
-            fi
-            if [[ "$PR_COUNT" -gt 0 ]]; then
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              echo "Push CI skipped: open PR exists; pull_request handles this push"
-              exit 0
-            fi
           fi
           echo "skip=false" >> "$GITHUB_OUTPUT"
   frontend:
@@ -97,13 +75,13 @@ jobs:
     if: needs.guard.outputs.skip != 'true'
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v7.0.1
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
         ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
 
     - name: Set up Node.js
-      uses: actions/setup-node@v7.2.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: '22'
 
@@ -135,13 +113,13 @@ jobs:
     if: needs.guard.outputs.skip != 'true'
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v7.0.1
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
         ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
 
     - name: Install uv
-      uses: astral-sh/setup-uv@v10.4.2
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         version: "latest"
 
@@ -160,13 +138,13 @@ jobs:
     if: needs.guard.outputs.skip != 'true'
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v7.0.1
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
         ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
 
     - name: Install uv
-      uses: astral-sh/setup-uv@v10.4.2
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         version: "latest"
 
@@ -180,7 +158,7 @@ jobs:
       run: bash .github/ci/uv-run uv sync --all-extras
 
     - name: Set up Node.js
-      uses: actions/setup-node@v7.2.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: '22'
 
@@ -219,7 +197,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -235,13 +213,13 @@ jobs:
     if: needs.guard.outputs.skip != 'true'
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v7.0.1
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
         ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
 
     - name: Lint GitHub Actions workflows
-      uses: rhysd/actionlint@v1.7.12
+      uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca # v1.7.12
 
   shell-test:
     name: Shell Script Tests
@@ -249,13 +227,13 @@ jobs:
     if: needs.guard.outputs.skip != 'true'
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v7.0.1
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
         ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
 
     - name: Install uv
-      uses: astral-sh/setup-uv@v10.4.2
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         version: "latest"
 
@@ -269,7 +247,7 @@ jobs:
       run: bash .github/ci/uv-run uv sync --all-extras
 
     - name: Set up Node.js
-      uses: actions/setup-node@v7.2.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: '22'
 
