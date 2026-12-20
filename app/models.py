@@ -594,7 +594,13 @@ class SmtpConfig(models.Model):
         default=False,  # type: ignore[reportArgumentType]
         help_text="Use implicit SSL (port 465)",
     )
-    from_address = models.EmailField(help_text="From address for outgoing emails")
+    from_address = models.EmailField(help_text="Bare envelope From address for outgoing emails")
+    from_display_name = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+        help_text="Display name shown in the From header. Leave blank to use My Tracks (<host>).",
+    )
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:

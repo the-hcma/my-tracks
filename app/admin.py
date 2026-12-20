@@ -138,7 +138,16 @@ class WaypointAdmin(admin.ModelAdmin):
 class SmtpConfigAdmin(admin.ModelAdmin):
     """Admin interface for SmtpConfig singleton model."""
 
-    list_display: tuple[str, ...] = ("host", "port", "username", "from_address", "use_tls", "use_ssl", "updated_at")
+    list_display: tuple[str, ...] = (
+        "host",
+        "port",
+        "username",
+        "from_address",
+        "from_display_name",
+        "use_tls",
+        "use_ssl",
+        "updated_at",
+    )
     readonly_fields: tuple[str, ...] = ("updated_at",)
     exclude: tuple[str, ...] = ("encrypted_password",)
 

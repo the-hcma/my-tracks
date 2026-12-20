@@ -470,6 +470,13 @@ Do not declare a PR ready until Steps 3, 4, and 5 all pass.
 - Do **not** apply `floatformat` to `data-lat`/`data-lon` HTML attributes or values passed to JavaScript — those must retain full precision for map/calculation use
 - Applies to all templates: `profile.html`, `geofences.html`, `admin_panel.html`, and any future templates
 
+**Email From header**:
+- Every outgoing My Tracks message MUST use a display-name From header: `"My Tracks (<host>)" <from_address>` by default, where `<host>` is `PUBLIC_DOMAIN` when set and otherwise the server hostname
+- Keep `SmtpConfig.from_address` as a bare envelope address. Django uses that value as SMTP MAIL FROM, so a display name must not replace it
+- Store an optional display name separately in `SmtpConfig.from_display_name`. When it is blank, `_build_email` uses the default
+- Keep the existing `[my-tracks]` subject prefix and the `Sent at` / `Sent by` footer
+- See `docs/EMAIL_GUIDELINES.md`
+
 ## Agent 2: Primary Critique Agent (Claude)
 
 **Model**: `claude-opus-4.5` (see AGENT_MODELS.md)

@@ -12,16 +12,19 @@ import smtplib
 import socket
 from datetime import datetime
 from datetime import timezone as _utc
+from email.utils import formataddr, parseaddr
 from typing import TYPE_CHECKING, cast
 
 from django.conf import settings
 from django.core.mail import EmailMessage
 from django.core.mail.backends.smtp import EmailBackend
 
+from app.device_names import device_name_for
+from app.models import Device, SmtpConfig
 from app.pki import decrypt_private_key
 
 if TYPE_CHECKING:
-    from app.models import FriendRequest, SmtpConfig, Transition, TransitionAction
+    from app.models import FriendRequest, Transition, TransitionAction
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +32,63 @@ logger = logging.getLogger(__name__)
 # (explicit options, no fallback to the deprecated EMAIL_* settings). The SMTP
 # settings live in the database, so there is no matching entry in settings.MAILERS.
 SMTP_MAILER_ALIAS = "my-tracks-smtp"
+
+
+def _append_footer(body: str, *, sent_at: str | None = None, sent_by: str | None = None) -> str:
+    footer = _format_footer_courier(sent_at=sent_at, sent_by=sent_by)
+    if not footer:
+        return body
+    if body.endswith("\n"):
+        return body + "\n" + footer + "\n"
+    return body + "\n\n" + footer + "\n"
+
+
+def _bare_envelope_address(from_email: str) -> str:
+    """Return the addr-spec of *from_email*, dropping any display name."""
+    bare = _mailbox_addr_spec(from_email)
+    if not bare:
+        bare = _mailbox_addr_spec(str(settings.DEFAULT_FROM_EMAIL))
+    return _idna_mailbox(bare)
+
+
+def _build_email(
+    *,
+    subject: str,
+    body: str,
+    to: list[str],
+    from_email: str,
+    from_display_name: str | None = None,
+    reply_to: str | None = None,
+) -> EmailMessage:
+    """Create an EmailMessage with required headers enforced.
+
+    Requirements:
+    - Always set From: to a display name plus the bare envelope address
+    - Always set Reply-To: (defaults to mytracks-no-reply@<PUBLIC_DOMAIN> when configured)
+    - Best-effort envelope sender: keep the bare from_address when supported
+    """
+    envelope_address = _bare_envelope_address(from_email)
+    display_name = _resolve_from_display_name(from_display_name)
+    header_from = _format_from_header(envelope_address, display_name)
+    reply_to_addr = reply_to or _default_reply_to()
+    msg = EmailMessage(
+        subject=subject,
+        body=body,
+        from_email=header_from,
+        to=to,
+        reply_to=[reply_to_addr] if reply_to_addr else None,
+    )
+
+    # Best-effort envelope sender: Django's SMTP backend already extracts the
+    # addr-spec for MAIL FROM, but some backends support setting it explicitly.
+    if hasattr(msg, "envelope_sender"):
+        try:
+            setattr(msg, "envelope_sender", envelope_address)
+        except Exception:
+            # Never let envelope-sender support break delivery.
+            pass
+
+    return msg
 
 
 def _default_reply_to() -> str | None:
@@ -44,40 +104,12 @@ def _default_reply_to() -> str | None:
     return f"mytracks-no-reply@{public_domain}"
 
 
-def _build_email(
-    *,
-    subject: str,
-    body: str,
-    to: list[str],
-    from_email: str,
-    reply_to: str | None = None,
-) -> EmailMessage:
-    """Create an EmailMessage with required headers enforced.
-
-    Requirements:
-    - Always set From:
-    - Always set Reply-To: (defaults to mytracks-no-reply@<PUBLIC_DOMAIN> when configured)
-    - Best-effort envelope sender: use from_email when supported
-    """
-    reply_to_addr = reply_to or _default_reply_to()
-    msg = EmailMessage(
-        subject=subject,
-        body=body,
-        from_email=from_email,
-        to=to,
-        reply_to=[reply_to_addr] if reply_to_addr else None,
-    )
-
-    # Best-effort envelope sender: Django uses from_email as the SMTP MAIL FROM,
-    # but some backends / message implementations support explicitly setting it.
-    if hasattr(msg, "envelope_sender"):
-        try:
-            setattr(msg, "envelope_sender", from_email)
-        except Exception:
-            # Never let envelope-sender support break delivery.
-            pass
-
-    return msg
+def _email_identity_host() -> str:
+    """Return the host label used in the default From display name."""
+    public_domain = str(getattr(settings, "PUBLIC_DOMAIN", "") or "").strip()
+    if public_domain:
+        return public_domain
+    return socket.gethostname().strip()
 
 
 def _format_footer_courier(*, sent_at: str | None, sent_by: str | None) -> str:
@@ -93,13 +125,9 @@ def _format_footer_courier(*, sent_at: str | None, sent_by: str | None) -> str:
     return "\n".join(["```", *parts, "```"])
 
 
-def _append_footer(body: str, *, sent_at: str | None = None, sent_by: str | None = None) -> str:
-    footer = _format_footer_courier(sent_at=sent_at, sent_by=sent_by)
-    if not footer:
-        return body
-    if body.endswith("\n"):
-        return body + "\n" + footer + "\n"
-    return body + "\n\n" + footer + "\n"
+def _format_from_header(envelope_address: str, display_name: str) -> str:
+    """Return a From header value with *display_name* and a bare address."""
+    return formataddr((display_name, envelope_address))
 
 
 def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -110,6 +138,31 @@ def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     dlam = math.radians(lon2 - lon1)
     a = math.sin(dphi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlam / 2) ** 2
     return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+
+def _idna_mailbox(address: str) -> str:
+    """Return *address* with a non-ASCII domain encoded as IDNA."""
+    local, separator, domain = address.rpartition("@")
+    if not separator or not domain:
+        return address
+    try:
+        return f"{local}@{domain.encode('idna').decode('ascii')}"
+    except UnicodeError:
+        return address
+
+
+def _mailbox_addr_spec(value: str) -> str:
+    """Return the addr-spec of *value*, or the stripped text when none parses."""
+    _display_name, address = parseaddr(value)
+    return address or value.strip()
+
+
+def _resolve_from_display_name(from_display_name: str | None) -> str:
+    """Return a usable display name, falling back to the default when blank."""
+    if from_display_name is None:
+        return default_from_display_name()
+    stripped = from_display_name.replace("\r", " ").replace("\n", " ").strip()
+    return stripped or default_from_display_name()
 
 
 def build_smtp_backend(
@@ -147,6 +200,14 @@ def build_smtp_backend(
     )
 
 
+def default_from_display_name() -> str:
+    """Return the default From display name: ``My Tracks (<host>)``."""
+    host = _email_identity_host()
+    if host:
+        return f"My Tracks ({host})"
+    return "My Tracks"
+
+
 def get_smtp_backend(config: "SmtpConfig") -> EmailBackend:
     """
     Build a Django EmailBackend from a SmtpConfig instance.
@@ -171,7 +232,11 @@ def get_smtp_backend(config: "SmtpConfig") -> EmailBackend:
 
 
 def send_test_email_via_backend(
-    to: str, backend: EmailBackend, from_email: str, server_names: list[str] | None = None
+    to: str,
+    backend: EmailBackend,
+    from_email: str,
+    server_names: list[str] | None = None,
+    from_display_name: str | None = None,
 ) -> None:
     """
     Send a test email using an already-constructed EmailBackend. Raises on failure.
@@ -179,9 +244,10 @@ def send_test_email_via_backend(
     Args:
         to: Recipient email address
         backend: Configured EmailBackend (not yet connected)
-        from_email: From address for the test message
+        from_email: Bare envelope From address for the test message
         server_names: DNS names / IPs from the active server certificate SANs,
             included in the body so the recipient can identify the sender.
+        from_display_name: Optional From display name. Blank or omitted uses the default.
     """
     lines = ["SMTP is configured correctly. This is a test message from my-tracks."]
     public_domain = getattr(settings, "PUBLIC_DOMAIN", "")
@@ -200,6 +266,7 @@ def send_test_email_via_backend(
         subject="my-tracks SMTP test",
         body=_append_footer("\n".join(lines), sent_at=ts_str, sent_by=sent_by),
         from_email=from_email,
+        from_display_name=from_display_name,
         to=[to],
     )
     backend.send_messages([msg])
@@ -216,7 +283,13 @@ def send_test_email(to: str, config: "SmtpConfig", server_names: list[str] | Non
             included in the body so the recipient can identify the sender.
     """
     backend = get_smtp_backend(config)
-    send_test_email_via_backend(to, backend, str(config.from_address), server_names)
+    send_test_email_via_backend(
+        to,
+        backend,
+        str(config.from_address),
+        server_names,
+        from_display_name=str(config.from_display_name),
+    )
     logger.info("Test email sent to %s via %s:%s", to, config.host, config.port)
 
 
@@ -227,8 +300,6 @@ def send_friend_request_email(friend_request: "FriendRequest") -> None:
     Skips silently (debug log) when SMTP is not configured or the recipient
     has no email address.
     """
-    from app.models import SmtpConfig
-
     config = SmtpConfig.get()
     if config is None:
         logger.debug("send_friend_request_email: no SMTP config, skipping")
@@ -268,6 +339,7 @@ def send_friend_request_email(friend_request: "FriendRequest") -> None:
         subject=subject,
         body=body,
         from_email=str(config.from_address),
+        from_display_name=str(config.from_display_name),
         to=[str(recipient.email)],
     )
     backend.send_messages([msg])
@@ -287,14 +359,10 @@ def send_transition_email(transition: "Transition", action: "TransitionAction") 
         transition: The Transition instance that fired.
         action: The TransitionAction rule that matched.
     """
-    from app.models import Device, SmtpConfig
-
     config = SmtpConfig.get()
     if config is None:
         logger.debug("send_transition_email: no SMTP config, skipping")
         return
-
-    from app.device_names import device_name_for
 
     device_display = device_name_for(cast(Device, transition.device))
     waypoint_label = (
@@ -342,6 +410,7 @@ def send_transition_email(transition: "Transition", action: "TransitionAction") 
         subject=subject,
         body=body,
         from_email=str(config.from_address),
+        from_display_name=str(config.from_display_name),
         to=[str(action.email_address)],
     )
     backend.send_messages([msg])
