@@ -25,20 +25,27 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from django.conf import settings
 from django.contrib.auth.models import User
+from django.db.transaction import atomic as db_atomic
 from django.utils import timezone as dj_tz
 
+from app.domesti_location_request_lock import sqlite_domesti_location_request_lock
+from app.domesti_relay import relay_location_to_domesti_bot
 from app.location_display import location_network_vac_log_fragment_from_mapping
+from app.location_latest import preserve_location_received_at
 from app.location_report import location_report_log_fragment_from_mapping
 from app.models import (
     Device,
     Location,
     OwnTracksMessage,
     Transition,
+    TransitionAction,
     Waypoint,
 )
 from app.mqtt.commands import Command, CommandPublisher
 from app.mqtt.handlers import LOCATION_OPTIONAL_MODEL_FIELDS, OwnTracksMessageHandler
+from app.notifications import send_transition_email
 from app.serializers import LocationSerializer
+from app.sqlite_lock_retry import retry_on_sqlite_lock, sqlite_short_busy_timeout
 from app.ws_broadcast import STAFF_WS_GROUP
 
 if TYPE_CHECKING:
@@ -89,56 +96,251 @@ def _device_display(data: dict[str, Any]) -> str:
     return f"{user}/{device}" if user else str(device)
 
 
-def get_other_devices(requesting_user: str) -> list[tuple[str, str]]:
+@dataclass
+class _ExistingDevicePin:
+    """Device row chosen by the first lookup of one LWT, transition, or waypoint save."""
+
+    activity_at: datetime
+    device: "_PinnedExistingDevice | None" = None
+
+
+class _LocationDeviceChanged(Exception):
+    """Raised when a retry would save the message on a different device row."""
+
+
+@dataclass
+class _LocationPersistPin:
+    """Device row and activity time chosen by the first lookup of one location save."""
+
+    activity_at: datetime
+    created_now: bool = False
+    device: "_PinnedLocationDevice | None" = None
+
+
+@dataclass(frozen=True)
+class _PinnedExistingDevice:
+    """Primary key and owner of the device row an existing-device save must keep."""
+
+    device_id: str
+    owner_id: int | None
+    pk: int
+
+
+@dataclass(frozen=True)
+class _PinnedLocationDevice:
+    """Primary key and owner of the device row a location save must keep."""
+
+    created: bool
+    expected_owner_username: str
+    owner_id: int | None
+    pk: int
+
+
+def _device_after_pinned_row_gone(
+    location_data: dict[str, Any],
+    pinned: _PinnedLocationDevice,
+) -> tuple[Device, bool]:
+    """Recover a rolled-back create, or reject a missing or foreign device row.
+
+    The second value is true only when this recovery created the device row.
+    Adopting a row another save already committed is not a create by this attempt.
     """
-    Return (mqtt_user, device_id) pairs for all devices NOT owned by requesting_user.
-
-    Used by the reportLocation relay to find which devices to forward the cmd to.
-    Only returns devices that have an mqtt_user set (so a topic can be constructed).
-
-    TODO: Once a Friend data model exists, restrict this to actual friends of
-    requesting_user rather than all other known devices.
-    """
-    return list(
-        Device.objects.exclude(mqtt_user=requesting_user).exclude(mqtt_user="").values_list("mqtt_user", "device_id")
-    )
-
-
-def save_location_to_db(location_data: dict[str, Any]) -> dict[str, Any] | None:
-    """
-    Save location data to the database.
-
-    This function creates a Location model instance from the parsed
-    OwnTracks message data. It also marks the device as online since
-    receiving a location implies the device is connected.
-
-    Args:
-        location_data: Parsed location data from OwnTracksMessageHandler
-
-    Returns:
-        Serialized location data for WebSocket broadcast, or None on failure
-    """
-    try:
-        # Get or create the device
-        device_id = location_data["device"]
-        device, _created = Device.objects.get_or_create(
+    device_id = location_data["device"]
+    matches = list(Device.objects.select_related("owner").filter(device_id=device_id))
+    if not matches:
+        if not pinned.created:
+            msg = f"Expected device pk={pinned.pk} to still exist, got no row for device_id={device_id!r}"
+            raise _LocationDeviceChanged(msg)
+        device, created = Device.objects.select_related("owner").get_or_create(
             device_id=device_id,
             defaults={"name": device_id},
         )
+        return device, created
+    if pinned.created and len(matches) == 1 and _pinned_owner_still_valid(matches[0], pinned):
+        return matches[0], False
+    owners = ", ".join(str(device.owner_id) for device in matches)
+    msg = f"Expected device pk={pinned.pk} to still exist, got device_id={device_id!r} owner_id={owners}"
+    raise _LocationDeviceChanged(msg)
+
+
+def _device_has_newer_location(device: Device, activity_at: datetime) -> bool:
+    """Return whether a GPS location newer than this save already committed."""
+    return device.last_location_at is not None and device.last_location_at > activity_at
+
+
+def _device_has_newer_lwt(device: Device, activity_at: datetime) -> bool:
+    """Return whether an MQTT LWT newer than this save already committed.
+
+    The comparison uses the server-owned ``last_lwt_at`` column. HTTP audit
+    rows can copy a client timestamp into the payload, so payload time is not
+    MQTT activity. Insertion time is ignored because a retried LWT can commit
+    after a newer save started.
+    """
+    return device.last_lwt_at is not None and device.last_lwt_at > activity_at
+
+
+def _expected_location_owner_username(location_data: dict[str, Any]) -> str:
+    """Return the owner identity carried by this location message."""
+    owner_username = location_data.get("tls_cn") or location_data.get("mqtt_user") or ""
+    return str(owner_username)
+
+
+def _load_existing_device(device_id: str, pin: _ExistingDevicePin) -> Device | None:
+    """Return the device row for this save, pinning that row across retries."""
+    if pin.device is not None:
+        return _lock_device_for_activity_pk(
+            pin.device.pk,
+            device_id=pin.device.device_id,
+            owner_id=pin.device.owner_id,
+        )
+
+    try:
+        device = Device.objects.select_related("owner").get(device_id=device_id)
+    except Device.DoesNotExist:
+        return None
+    pin.device = _PinnedExistingDevice(device_id=device.device_id, owner_id=device.owner_id, pk=device.pk)
+    return _lock_device_for_activity(device)
+
+
+def _load_location_device(location_data: dict[str, Any], pin: _LocationPersistPin) -> Device:
+    """Return the device row for this save, pinning that row across retries."""
+    if pin.device is not None:
+        device, created_now = _reload_pinned_location_device(location_data, pin.device)
+        _reject_changed_location_owner(device, pin.device)
+        pin.created_now = created_now
+        pin.device = _pin_location_device(location_data, device, created=created_now)
+        return _lock_device_for_activity(device)
+
+    device_id = location_data["device"]
+    device, created = Device.objects.select_related("owner").get_or_create(
+        device_id=device_id,
+        defaults={"name": device_id},
+    )
+    pin.created_now = created
+    pin.device = _pin_location_device(location_data, device, created=created)
+    return _lock_device_for_activity(device)
+
+
+def _pin_location_device(
+    location_data: dict[str, Any],
+    device: Device,
+    *,
+    created: bool,
+) -> _PinnedLocationDevice:
+    """Record the device row and owner identity this save must keep."""
+    return _PinnedLocationDevice(
+        created=created,
+        expected_owner_username=_expected_location_owner_username(location_data),
+        owner_id=device.owner_id,
+        pk=device.pk,
+    )
+
+
+def _pinned_owner_still_valid(device: Device, pinned: _PinnedLocationDevice) -> bool:
+    """Return whether ``device`` still belongs to the owner this save selected."""
+    if pinned.owner_id is not None:
+        return device.owner_id == pinned.owner_id
+    if device.owner_id is None:
+        return True
+    if not pinned.expected_owner_username:
+        return False
+    return device.owner is not None and device.owner.username == pinned.expected_owner_username
+
+
+def _reject_changed_location_owner(device: Device, pinned: _PinnedLocationDevice) -> None:
+    """Abort when a retry would attach the point to a different owner."""
+    if _pinned_owner_still_valid(device, pinned):
+        return
+    msg = (
+        f"Expected device pk={pinned.pk} owner_id={pinned.owner_id} "
+        f"or owner {pinned.expected_owner_username!r}, got owner_id={device.owner_id}"
+    )
+    raise _LocationDeviceChanged(msg)
+
+
+def _reload_pinned_location_device(
+    location_data: dict[str, Any],
+    pinned: _PinnedLocationDevice,
+) -> tuple[Device, bool]:
+    """Reload the pinned device row, recovering only an equivalent replacement."""
+    device_id = str(location_data["device"])
+    try:
+        device = Device.objects.select_related("owner").get(pk=pinned.pk)
+    except Device.DoesNotExist:
+        return _device_after_pinned_row_gone(location_data, pinned)
+    if device.device_id != device_id:
+        return _device_after_pinned_row_gone(location_data, pinned)
+    return device, False
+
+
+def _lock_device_for_activity(device: Device) -> Device:
+    """Hold the device row until this save commits."""
+    return _lock_device_for_activity_pk(
+        device.pk,
+        device_id=str(device.device_id),
+        owner_id=device.owner_id,
+    )
+
+
+def _lock_device_for_activity_pk(device_pk: int, *, device_id: str, owner_id: int | None) -> Device:
+    """Reload one device row under a lock that does not include the owner join.
+
+    PostgreSQL does not take the SQLite request lock, so the freshness check
+    and the later device update must see one locked row. ``owner`` is nullable,
+    so the lock is limited to the device table. The locked row must still match
+    the device id and owner chosen before the lock.
+    """
+    try:
+        device = Device.objects.select_for_update(of=("self",)).select_related("owner").get(pk=device_pk)
+    except Device.DoesNotExist as exc:
+        msg = f"Expected device pk={device_pk} to still exist, got no row for device_id={device_id!r}"
+        raise _LocationDeviceChanged(msg) from exc
+    if device.device_id != device_id or device.owner_id != owner_id:
+        msg = (
+            f"Expected device pk={device_pk} device_id={device_id!r} owner_id={owner_id}, "
+            f"got device_id={device.device_id!r} owner_id={device.owner_id}"
+        )
+        raise _LocationDeviceChanged(msg)
+    return device
+
+
+def _persist_location(
+    location_data: dict[str, Any],
+    pin: _LocationPersistPin,
+) -> dict[str, Any]:
+    """Write one location and return its serialized broadcast payload.
+
+    The device update, location insert, ``post_save`` latest-location update,
+    and serialization share one transaction. A SQLite lock error rolls the
+    attempt back so a retry cannot insert a second row for the same message.
+    """
+    with (
+        sqlite_short_busy_timeout(),
+        sqlite_domesti_location_request_lock(),
+        db_atomic(),  # type: ignore[reportGeneralTypeIssues]
+    ):
+        device = _load_location_device(location_data, pin)
 
         # Mark device as online (receiving location = device is connected)
         # Also store mqtt_user from topic for command routing, and resolve owner
         # Explicitly update last_seen and last_location_at (auto_now only fires
         # on .save(), which we never call for existing devices).
+        # A retry keeps the activity time from the first attempt. A newer
+        # location or LWT keeps the committed online status and last_seen,
+        # and last_location_at still advances when this location is newer
+        # than the stored GPS activity time.
         mqtt_user = location_data.get("mqtt_user", "")
-        now = dj_tz.now()
-        updates: dict[str, object] = {
-            "last_seen": now,
-            "last_location_at": now,
-        }
-        if not device.is_online:
-            updates["is_online"] = True
-        if mqtt_user and device.mqtt_user != mqtt_user:
+        updates: dict[str, object] = {}
+        created_here = pin.created_now
+        newer_location = not created_here and _device_has_newer_location(device, pin.activity_at)
+        newer_lwt = not created_here and _device_has_newer_lwt(device, pin.activity_at)
+        if created_here or not (newer_location or newer_lwt):
+            updates["last_seen"] = pin.activity_at
+            if not device.is_online:
+                updates["is_online"] = True
+        if created_here or device.last_location_at is None or pin.activity_at > device.last_location_at:
+            updates["last_location_at"] = pin.activity_at
+        if mqtt_user and device.mqtt_user != mqtt_user and (created_here or not (newer_location or newer_lwt)):
             updates["mqtt_user"] = mqtt_user
         if device.owner_id is None:
             # Prefer TLS CN (authenticated identity) over mqtt_user (topic string)
@@ -152,6 +354,7 @@ def save_location_to_db(location_data: dict[str, Any]) -> dict[str, Any] | None:
             device.refresh_from_db()
 
         # Create location from parsed data
+        previous_latest_id = device.latest_location_id
         optional_fields = {key: location_data[key] for key in LOCATION_OPTIONAL_MODEL_FIELDS if key in location_data}
         location = Location.objects.create(
             device=device,
@@ -168,49 +371,52 @@ def save_location_to_db(location_data: dict[str, Any]) -> dict[str, Any] | None:
             received_via="mqtt",
             **optional_fields,
         )
+        preserve_location_received_at(
+            location,
+            pin.activity_at,
+            previous_latest_id=previous_latest_id,
+        )
 
         # Serialize for WebSocket broadcast
         serializer = LocationSerializer(location)
         # Cast to dict - serializer.data is ReturnDict which is dict-like
         return dict(serializer.data)
 
-    except Exception:
-        logger.exception("Failed to save location from MQTT message")
-        return None
+
+def _load_saved_location(location_id: int) -> Location:
+    """Reload a saved location, retrying SQLite lock errors."""
+    return retry_on_sqlite_lock(
+        lambda: Location.objects.select_related("device", "device__owner").get(pk=location_id),
+    )
 
 
-def save_lwt_to_db(lwt_data: dict[str, Any]) -> dict[str, Any] | None:
-    """
-    Process LWT data: mark device as offline and store the LWT message.
-
-    Args:
-        lwt_data: Parsed LWT data from OwnTracksMessageHandler
-
-    Returns:
-        Dictionary with device status info for WebSocket broadcast,
-        or None on failure
-    """
-    try:
-        device_id = lwt_data["device"]
-
-        # Find the device
-        try:
-            device = Device.objects.select_related("owner").get(device_id=device_id)
-        except Device.DoesNotExist:
+def _persist_lwt(lwt_data: dict[str, Any], pin: _ExistingDevicePin) -> dict[str, Any] | None:
+    """Mark the device offline and store the LWT message in one transaction."""
+    device_id = lwt_data["device"]
+    with (
+        sqlite_short_busy_timeout(),
+        sqlite_domesti_location_request_lock(),
+        db_atomic(),  # type: ignore[reportGeneralTypeIssues]
+    ):
+        device = _load_existing_device(str(device_id), pin)
+        if device is None:
             logger.warning("LWT received for unknown device: %s", device_id)
             return None
 
-        # Mark device as offline
+        if _device_has_newer_location(device, pin.activity_at) or _device_has_newer_lwt(device, pin.activity_at):
+            logger.info("Skipping stale LWT for device %s; newer location or LWT already committed", device_id)
+            return None
+
         Device.objects.filter(pk=device.pk).update(
             is_online=False,
-            last_seen=dj_tz.now(),
+            last_lwt_at=pin.activity_at,
+            last_seen=pin.activity_at,
         )
-
-        # Store the LWT message for audit
         OwnTracksMessage.objects.create(
             device=device,
             message_type="lwt",
             payload={
+                "activity_at": pin.activity_at.isoformat(),
                 "event": lwt_data["event"],
                 "connected_at": (lwt_data["connected_at"].isoformat() if lwt_data.get("connected_at") else None),
                 "disconnected_at": lwt_data["disconnected_at"].isoformat(),
@@ -220,86 +426,33 @@ def save_lwt_to_db(lwt_data: dict[str, Any]) -> dict[str, Any] | None:
         device_display = f"{device.owner.username}/{device_id}" if device.owner else device_id
         return {
             "device_id": device_id,
+            "device_pk": device.pk,
             "device_display": device_display,
             "is_online": False,
             "event": "device_offline",
+            "owner_id": device.owner_id,
             "disconnected_at": lwt_data["disconnected_at"].isoformat(),
         }
 
-    except Exception:
-        logger.exception("Failed to process LWT for device")
-        return None
 
-
-def _format_event_ts(ts: datetime) -> str:
-    """Format an event timestamp for log output.
-
-    Uses UTC if the LOG_UTC env var is set; otherwise converts to the real
-    system timezone (Django overrides TZ to UTC, so bare astimezone() won't work).
-    """
-    if os.environ.get("LOG_UTC"):
-        return ts.astimezone(_tz.utc).strftime("%Y%m%d-%H:%M:%S")
-    return ts.astimezone(settings.SYSTEM_TIMEZONE).strftime("%Y%m%d-%H:%M:%S")
-
-
-def _fire_transition_actions(transition: Transition) -> None:
-    """
-    Evaluate TransitionAction rules and send emails for any that match.
-
-    Called synchronously after the Transition row is committed.
-    Failures are logged and suppressed so they never interrupt message processing.
-    """
-    from app.models import TransitionAction
-    from app.notifications import send_transition_email
-
-    owner = transition.device.owner
-    if owner is None:
-        return
-
-    actions = TransitionAction.objects.filter(
-        user=owner,
-        is_active=True,
-    ).select_related("waypoint")
-
-    for action in actions:
-        if action.waypoint is not None and action.waypoint != transition.waypoint:
-            continue
-        if action.event != TransitionAction.ANY and action.event != transition.event:
-            continue
-        try:
-            send_transition_email(transition, action)
-        except Exception:
-            logger.exception(
-                "Failed to send transition email (action_id=%s, to=%s)",
-                action.pk,
-                action.email_address,
-            )
-
-
-def save_transition_to_db(transition_data: dict[str, Any]) -> dict[str, Any] | None:
-    """
-    Save a transition event to the database.
-
-    Matches the incoming rid to an existing Waypoint FK if one exists;
-    the FK stays null otherwise so no transition data is lost.
-
-    Args:
-        transition_data: Parsed transition data from OwnTracksMessageHandler
-
-    Returns:
-        Dictionary with transition info for WebSocket broadcast, or None on failure
-    """
-    try:
-        device_id = transition_data["device"]
-        try:
-            device = Device.objects.select_related("owner").get(device_id=device_id)
-        except Device.DoesNotExist:
+def _persist_transition(
+    transition_data: dict[str, Any],
+    pin: _ExistingDevicePin,
+) -> tuple[Transition, dict[str, Any]] | None:
+    """Insert one transition row. Notification email runs after this commits."""
+    device_id = transition_data["device"]
+    with (
+        sqlite_short_busy_timeout(),
+        sqlite_domesti_location_request_lock(),
+        db_atomic(),  # type: ignore[reportGeneralTypeIssues]
+    ):
+        device = _load_existing_device(str(device_id), pin)
+        if device is None:
             logger.warning("Transition received for unknown device: %s", device_id)
             return None
 
         region_id = transition_data.get("region_id", "")
         waypoint = Waypoint.objects.filter(rid=region_id).first() if region_id else None
-
         transition = Transition.objects.create(
             device=device,
             waypoint=waypoint,
@@ -311,11 +464,8 @@ def save_transition_to_db(transition_data: dict[str, Any]) -> dict[str, Any] | N
             longitude=transition_data.get("longitude"),
             accuracy=transition_data.get("accuracy"),
         )
-
-        _fire_transition_actions(transition)
-
         device_display = f"{device.owner.username}/{device_id}" if device.owner else device_id
-        return {
+        result = {
             "id": transition.pk,
             "device_id": device_id,
             "device_display": device_display,
@@ -325,30 +475,19 @@ def save_transition_to_db(transition_data: dict[str, Any]) -> dict[str, Any] | N
             "timestamp": transition_data["timestamp"].isoformat(),
             "waypoint_label": waypoint.label if waypoint else None,
         }
-
-    except Exception:
-        logger.exception("Failed to save transition from MQTT message")
-        return None
+        return transition, result
 
 
-def save_waypoints_to_db(waypoint_data: dict[str, Any]) -> int:
-    """
-    Upsert waypoints received from a device.
-
-    When a device publishes its waypoint list, this keeps the server in sync
-    without overwriting label or geometry edits made through the web UI.
-
-    Args:
-        waypoint_data: Parsed waypoint data from OwnTracksMessageHandler
-
-    Returns:
-        Number of waypoints processed
-    """
-    try:
-        device_id = waypoint_data["device"]
-        try:
-            device = Device.objects.select_related("owner").get(device_id=device_id)
-        except Device.DoesNotExist:
+def _persist_waypoints(waypoint_data: dict[str, Any], pin: _ExistingDevicePin) -> int:
+    """Upsert the device waypoint list in one transaction."""
+    device_id = waypoint_data["device"]
+    with (
+        sqlite_short_busy_timeout(),
+        sqlite_domesti_location_request_lock(),
+        db_atomic(),  # type: ignore[reportGeneralTypeIssues]
+    ):
+        device = _load_existing_device(str(device_id), pin)
+        if device is None:
             logger.warning("Waypoints received for unknown device: %s", device_id)
             return 0
 
@@ -389,9 +528,184 @@ def save_waypoints_to_db(waypoint_data: dict[str, Any]) -> int:
                 logger.debug("Waypoint created: desc=%r rid=%s", desc, rid)
             else:
                 logger.debug("Waypoint already known (dup), skipping: desc=%r rid=%s", desc, rid)
-
         return count
 
+
+def get_other_devices(requesting_user: str) -> list[tuple[str, str]]:
+    """
+    Return (mqtt_user, device_id) pairs for all devices NOT owned by requesting_user.
+
+    Used by the reportLocation relay to find which devices to forward the cmd to.
+    Only returns devices that have an mqtt_user set (so a topic can be constructed).
+
+    TODO: Once a Friend data model exists, restrict this to actual friends of
+    requesting_user rather than all other known devices.
+    """
+    return list(
+        Device.objects.exclude(mqtt_user=requesting_user).exclude(mqtt_user="").values_list("mqtt_user", "device_id")
+    )
+
+
+def save_location_to_db(location_data: dict[str, Any]) -> dict[str, Any] | None:
+    """
+    Save location data to the database.
+
+    This function creates a Location model instance from the parsed
+    OwnTracks message data. It also marks the device as online since
+    receiving a location implies the device is connected.
+
+    SQLite lock errors are retried for up to five seconds. A location-request
+    writer reservation can make the device update fail immediately on the test
+    database, and dropping that response would lose the requested point.
+    Each attempt is atomic, and a retry reloads the device row chosen on the
+    first lookup so the point cannot move to another owner with the same
+    bare device id.
+
+    Args:
+        location_data: Parsed location data from OwnTracksMessageHandler
+
+    Returns:
+        Serialized location data for WebSocket broadcast, or None on failure
+    """
+    pin = _LocationPersistPin(activity_at=dj_tz.now())
+    try:
+        return retry_on_sqlite_lock(lambda: _persist_location(location_data, pin))
+    except Exception:
+        logger.exception("Failed to save location from MQTT message")
+        return None
+
+
+def save_lwt_to_db(lwt_data: dict[str, Any]) -> dict[str, Any] | None:
+    """
+    Process LWT data: mark device as offline and store the LWT message.
+
+    Args:
+        lwt_data: Parsed LWT data from OwnTracksMessageHandler
+
+    Returns:
+        Dictionary with device status info for WebSocket broadcast,
+        or None on failure
+
+    SQLite lock errors are retried for up to five seconds. A location-request
+    writer reservation can make the device update fail immediately, and
+    dropping the LWT would leave the device marked online.
+    """
+    pin = _ExistingDevicePin(activity_at=dj_tz.now())
+    try:
+        return retry_on_sqlite_lock(lambda: _persist_lwt(lwt_data, pin))
+    except Exception:
+        logger.exception("Failed to process LWT for device")
+        return None
+
+
+def _format_event_ts(ts: datetime) -> str:
+    """Format an event timestamp for log output.
+
+    Uses UTC if the LOG_UTC env var is set; otherwise converts to the real
+    system timezone (Django overrides TZ to UTC, so bare astimezone() won't work).
+    """
+    if os.environ.get("LOG_UTC"):
+        return ts.astimezone(_tz.utc).strftime("%Y%m%d-%H:%M:%S")
+    return ts.astimezone(settings.SYSTEM_TIMEZONE).strftime("%Y%m%d-%H:%M:%S")
+
+
+def _fire_transition_actions(transition: Transition) -> None:
+    """
+    Evaluate TransitionAction rules and send emails for any that match.
+
+    Called synchronously after the Transition row is committed.
+    Failures are logged and suppressed so they never interrupt message processing.
+    """
+    owner = transition.device.owner
+    if owner is None:
+        return
+
+    try:
+        actions = retry_on_sqlite_lock(
+            lambda: list(
+                TransitionAction.objects.filter(
+                    user=owner,
+                    is_active=True,
+                ).select_related("waypoint")
+            )
+        )
+    except Exception:
+        logger.exception(
+            "Failed to load transition actions (transition_id=%s)",
+            transition.pk,
+        )
+        return
+
+    for action in actions:
+        if action.waypoint is not None and action.waypoint != transition.waypoint:
+            continue
+        if action.event != TransitionAction.ANY and action.event != transition.event:
+            continue
+        try:
+            send_transition_email(transition, action)
+        except Exception:
+            logger.exception(
+                "Failed to send transition email (action_id=%s, to=%s)",
+                action.pk,
+                action.email_address,
+            )
+
+
+def save_transition_to_db(transition_data: dict[str, Any]) -> dict[str, Any] | None:
+    """
+    Save a transition event to the database.
+
+    Matches the incoming rid to an existing Waypoint FK if one exists;
+    the FK stays null otherwise so no transition data is lost.
+
+    Args:
+        transition_data: Parsed transition data from OwnTracksMessageHandler
+
+    Returns:
+        Dictionary with transition info for WebSocket broadcast, or None on failure
+
+    The transition row is committed before notification email is sent, and
+    SQLite lock errors are retried for up to five seconds. A retry cannot
+    send the same transition email twice.
+    """
+    pin = _ExistingDevicePin(activity_at=dj_tz.now())
+    try:
+        persisted = retry_on_sqlite_lock(lambda: _persist_transition(transition_data, pin))
+    except Exception:
+        logger.exception("Failed to save transition from MQTT message")
+        return None
+    if persisted is None:
+        return None
+    transition, result = persisted
+    try:
+        _fire_transition_actions(transition)
+    except Exception:
+        logger.exception(
+            "Failed to evaluate transition actions (transition_id=%s)",
+            transition.pk,
+        )
+    return result
+
+
+def save_waypoints_to_db(waypoint_data: dict[str, Any]) -> int:
+    """
+    Upsert waypoints received from a device.
+
+    When a device publishes its waypoint list, this keeps the server in sync
+    without overwriting label or geometry edits made through the web UI.
+
+    Args:
+        waypoint_data: Parsed waypoint data from OwnTracksMessageHandler
+
+    Returns:
+        Number of waypoints processed
+
+    The upsert runs in one transaction, and SQLite lock errors are retried
+    for up to five seconds so a writer reservation cannot drop the list.
+    """
+    pin = _ExistingDevicePin(activity_at=dj_tz.now())
+    try:
+        return retry_on_sqlite_lock(lambda: _persist_waypoints(waypoint_data, pin))
     except Exception:
         logger.exception("Failed to save waypoints from MQTT message")
         return 0
@@ -570,14 +884,12 @@ class OwnTracksPlugin(BasePlugin[BrokerContext]):
             identity,
         )
 
-        location = await sync_to_async(
-            Location.objects.select_related("device", "device__owner").get,
-            thread_sensitive=False,
-        )(pk=serialized["id"])
-        owner = location.device.owner
-        if owner is not None:
-            from app.domesti_relay import relay_location_to_domesti_bot
-
+        try:
+            location = await sync_to_async(_load_saved_location, thread_sensitive=False)(int(serialized["id"]))
+        except Exception:
+            logger.exception("Failed to reload saved location id=%s", serialized.get("id"))
+            location = None
+        if location is not None and location.device.owner is not None:
             await sync_to_async(relay_location_to_domesti_bot, thread_sensitive=False)(location)
 
         logger.info(
@@ -807,12 +1119,20 @@ class OwnTracksPlugin(BasePlugin[BrokerContext]):
             return
 
         device_id = status_data.get("device_id")
-        if not device_id:
-            logger.warning("[%s] WebSocket broadcast skipped: status missing device_id", transport)
+        device_pk = status_data.get("device_pk")
+        if not device_id or not isinstance(device_pk, int):
+            logger.warning("[%s] WebSocket broadcast skipped: status missing device identity", transport)
             return
 
         try:
-            device = await sync_to_async(Device.objects.select_related("owner").get)(device_id=device_id)
+            device = await sync_to_async(Device.objects.select_related("owner").get)(pk=device_pk)
+            if device.device_id != device_id or device.owner_id != status_data.get("owner_id"):
+                logger.warning(
+                    "[%s] WebSocket broadcast skipped: device pk=%s no longer matches the saved disconnect",
+                    transport,
+                    device_pk,
+                )
+                return
             await broadcast_device_event(
                 channel_layer,
                 device,

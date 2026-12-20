@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from django.contrib.auth.models import User
+from django.db import connection
 from django.test import Client
 from django.utils import timezone
 from hamcrest import assert_that, contains_string, equal_to, has_entries, has_item, has_length, is_, not_
@@ -23,6 +24,8 @@ from app.domesti_bot import (
     location_metadata_for_webhook,
     location_post_url_for_source,
     location_relay_fingerprint,
+    log_pairing_activity,
+    record_relayed_location,
     send_location_webhook,
 )
 from app.domesti_location_request import LOCATION_REQUEST_USER_COOLDOWN_SECONDS_DEFAULT
@@ -114,6 +117,22 @@ def test_pair_stores_encrypted_key_and_enables_updates(admin_client: APIClient) 
     assert_that(recent_log, has_length(1))
     assert_that(recent_log[0]["source"], equal_to("pairing"))
     assert_that(recent_log[0]["success"], is_(True))
+
+
+@pytest.mark.django_db(transaction=True)
+def test_legacy_pairing_logs_after_the_pairing_transaction_commits(admin_client: APIClient) -> None:
+    logged_inside_transaction: list[bool] = []
+    real_log = log_pairing_activity
+
+    def record_transaction_state(*args: Any, **kwargs: Any) -> None:
+        logged_inside_transaction.append(connection.in_atomic_block)
+        real_log(*args, **kwargs)
+
+    with patch("app.domesti_bot_api.log_pairing_activity", side_effect=record_transaction_state):
+        response = admin_client.post("/api/admin/domesti-bot/pair/", _pair_payload(), format="json")
+
+    assert_that(response.status_code, equal_to(status.HTTP_200_OK))
+    assert_that(logged_inside_transaction, equal_to([False]))
 
 
 def test_pair_rejects_invalid_url(admin_client: APIClient) -> None:
@@ -424,6 +443,38 @@ def test_webhook_log_ring_buffer_keeps_five(admin_client: APIClient) -> None:
 
     recent_log = cast(list[dict[str, Any]], config.recent_webhook_log)
     assert_that(recent_log, has_length(5))
+
+
+def test_record_relayed_location_keeps_fingerprint_committed_after_snapshot(db: Any) -> None:
+    config = DomestiBotConfig.get_solo()
+    config.last_relayed_location_by_user = {"alice": "alice-old"}
+    config.save(update_fields=["last_relayed_location_by_user", "updated_at"])
+    stale = DomestiBotConfig.get_solo()
+    concurrent = DomestiBotConfig.get_solo()
+    concurrent.last_relayed_location_by_user = {"alice": "alice-new"}
+    concurrent.save(update_fields=["last_relayed_location_by_user", "updated_at"])
+
+    record_relayed_location(stale, user_id="bob", fingerprint="bob-fp")
+
+    saved = cast(dict[str, str], DomestiBotConfig.get_solo().last_relayed_location_by_user)
+    assert_that(saved, equal_to({"alice": "alice-new", "bob": "bob-fp"}))
+    assert_that(cast(dict[str, str], stale.last_relayed_location_by_user).get("bob"), equal_to("bob-fp"))
+
+
+def test_append_webhook_log_entry_keeps_entry_committed_after_snapshot(db: Any) -> None:
+    config = DomestiBotConfig.get_solo()
+    config.recent_webhook_log = [{"source": "old"}]
+    config.save(update_fields=["recent_webhook_log", "updated_at"])
+    stale = DomestiBotConfig.get_solo()
+    concurrent = DomestiBotConfig.get_solo()
+    concurrent.recent_webhook_log = [{"source": "concurrent"}, {"source": "old"}]
+    concurrent.save(update_fields=["recent_webhook_log", "updated_at"])
+
+    append_webhook_log_entry(stale, {"source": "mine"})
+
+    recent_log = cast(list[dict[str, Any]], DomestiBotConfig.get_solo().recent_webhook_log)
+    assert_that([entry["source"] for entry in recent_log], equal_to(["mine", "concurrent", "old"]))
+    assert_that(cast(list[dict[str, Any]], stale.recent_webhook_log)[0]["source"], equal_to("mine"))
 
 
 def test_patch_config_updates_remote_request_toggle(admin_client: APIClient) -> None:

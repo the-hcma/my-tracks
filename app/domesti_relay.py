@@ -20,6 +20,7 @@ from app.domesti_bot import (
 )
 from app.location_report import location_reported_at
 from app.models import DomestiBotConfig
+from app.sqlite_lock_retry import retry_on_sqlite_lock
 
 if TYPE_CHECKING:
     from app.models import Location
@@ -38,7 +39,7 @@ def relay_location_to_domesti_bot(location: Location) -> None:
     payload: dict[str, Any] | None = None
     post_url = ""
     try:
-        config = DomestiBotConfig.get_solo()
+        config = retry_on_sqlite_lock(DomestiBotConfig.get_solo)
         if not config.is_paired or not config.location_updates_enabled:
             return
 

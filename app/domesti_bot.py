@@ -17,9 +17,11 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlparse, urlunparse
 
-from django.db import transaction
+from django.db import connection, transaction
+from django.db.models import F
 from django.utils import timezone
 
+from app.domesti_location_request_lock import sqlite_domesti_location_request_lock
 from app.domesti_relay_keys import (
     PENDING_PAIRING_TTL_SECONDS,
     PREVIOUS_KEY_GRACE_SECONDS,
@@ -30,10 +32,12 @@ from app.domesti_relay_keys import (
     text_equal,
 )
 from app.location_report import location_reported_at
+from app.models import DomestiBotConfig
 from app.pki import decrypt_private_key, encrypt_private_key
+from app.sqlite_lock_retry import retry_on_sqlite_lock, sqlite_short_busy_timeout
 
 if TYPE_CHECKING:
-    from app.models import DomestiBotConfig, Location
+    from app.models import Location
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +46,17 @@ DOMESTI_BOT_REPO_URL = "https://github.com/the-hcma/domesti-bot"
 TEST_LOCATION_DEFAULT_LAT = 41.194085
 TEST_LOCATION_DEFAULT_LON = -73.888365
 WEBHOOK_TIMEOUT_SECONDS = 10
+
+
+@contextmanager
+def _locked_relay_config(config_pk: int) -> Iterator[DomestiBotConfig]:
+    """Re-read one config row under a writer reservation for a read-modify-write."""
+    with cast("AbstractContextManager[None]", transaction.atomic()):
+        if connection.vendor == "sqlite":
+            # Deferred BEGIN would otherwise let this read succeed and the later
+            # save fail, or let a retry write a snapshot taken before another commit.
+            DomestiBotConfig.objects.filter(pk=config_pk).update(updated_at=F("updated_at"))
+        yield DomestiBotConfig.objects.select_for_update().get(pk=config_pk)
 
 
 def _parse_positive_int_patch(raw: Any, field_name: str) -> tuple[int | None, str | None]:
@@ -115,13 +130,6 @@ def pair_domesti_bot(
     config.paired_at = timezone.now()
     config.location_updates_enabled = True
     config.save()
-    log_pairing_activity(
-        config,
-        success=True,
-        domesti_base_url=base,
-        user_location_test_url=test_url,
-        user_location_update_url=location_url,
-    )
 
 
 # One limit for the regex and the ``activated_pairing_id`` column (max_length=64), so a staged id can always activate.
@@ -155,8 +163,6 @@ def locked_domesti_config() -> Iterator[DomestiBotConfig]:
     SQLite has no row locks; its single writer makes an interleaved writer fail loudly with "database is
     locked" instead of silently overwriting, and the caller retries.
     """
-    from app.models import DomestiBotConfig
-
     with cast("AbstractContextManager[None]", transaction.atomic()):
         DomestiBotConfig.get_solo()
         yield DomestiBotConfig.objects.select_for_update().get(pk=1)
@@ -430,11 +436,24 @@ def already_relayed_location(config: DomestiBotConfig, *, user_id: str, fingerpr
 
 
 def record_relayed_location(config: DomestiBotConfig, *, user_id: str, fingerprint: str) -> None:
-    """Remember a successfully relayed live location report for duplicate suppression."""
-    last_by_user = dict(cast(dict[str, str], config.last_relayed_location_by_user or {}))
-    last_by_user[user_id] = fingerprint
-    config.last_relayed_location_by_user = last_by_user
-    config.save(update_fields=["last_relayed_location_by_user", "updated_at"])
+    """Remember a successfully relayed live location report for duplicate suppression.
+
+    Each attempt re-reads the locked row and merges this user's fingerprint into
+    the stored map. Retrying only ``save()`` would write a dictionary computed
+    before another relay committed and drop that other user's fingerprint.
+    """
+
+    def save_fingerprint() -> None:
+        with sqlite_domesti_location_request_lock(), sqlite_short_busy_timeout():
+            with _locked_relay_config(config.pk) as locked:
+                last_by_user = dict(cast(dict[str, str], locked.last_relayed_location_by_user or {}))
+                last_by_user[user_id] = fingerprint
+                locked.last_relayed_location_by_user = last_by_user
+                locked.save(update_fields=["last_relayed_location_by_user", "updated_at"])
+        config.last_relayed_location_by_user = last_by_user
+        config.updated_at = locked.updated_at
+
+    retry_on_sqlite_lock(save_fingerprint)
 
 
 def format_location_timestamp_iso(ts: datetime) -> str:
@@ -705,11 +724,25 @@ def log_pairing_activity(
 
 
 def append_webhook_log_entry(config: DomestiBotConfig, entry: dict[str, Any]) -> None:
-    """Prepend a delivery record and keep only the most recent five."""
-    current_log = cast(list[dict[str, Any]], config.recent_webhook_log or [])
-    log = [entry, *current_log]
-    config.recent_webhook_log = log[:WEBHOOK_LOG_MAX]
-    config.save(update_fields=["recent_webhook_log", "updated_at"])
+    """Prepend a delivery record and keep only the most recent five.
+
+    Each attempt re-reads the locked row and prepends onto the stored log.
+    Retrying a snapshot captured before the failed write would drop an entry
+    another delivery committed in between. The HTTP request stays outside this
+    retry.
+    """
+
+    def save_entry() -> None:
+        with sqlite_domesti_location_request_lock(), sqlite_short_busy_timeout():
+            with _locked_relay_config(config.pk) as locked:
+                current_log = cast(list[dict[str, Any]], locked.recent_webhook_log or [])
+                log = [entry, *current_log][:WEBHOOK_LOG_MAX]
+                locked.recent_webhook_log = log
+                locked.save(update_fields=["recent_webhook_log", "updated_at"])
+        config.recent_webhook_log = log
+        config.updated_at = locked.updated_at
+
+    retry_on_sqlite_lock(save_entry)
 
 
 def decrypt_api_key(encrypted: bytes) -> str:

@@ -802,12 +802,14 @@ class TestBroadcastDeviceStatus:
         from app.ws_broadcast import STAFF_WS_GROUP, user_ws_group
 
         owner = User.objects.create_user(username="owner_status", password="pass")
-        Device.objects.create(device_id="phone_owner_status", owner=owner)
+        device = Device.objects.create(device_id="phone_owner_status", owner=owner)
         mock_layer = AsyncMock()
         mock_layer.group_send = AsyncMock()
 
         status_data = {
             "device_id": "phone_owner_status",
+            "device_pk": device.pk,
+            "owner_id": owner.pk,
             "is_online": False,
             "event": "device_offline",
             "disconnected_at": "2024-01-01T12:00:00+00:00",
@@ -819,6 +821,39 @@ class TestBroadcastDeviceStatus:
         sent_groups = [call.args[0] for call in mock_layer.group_send.call_args_list]
         assert_that(sent_groups, has_item(user_ws_group(owner.id)))
         assert_that(sent_groups, has_item(STAFF_WS_GROUP))
+
+    @pytest.mark.asyncio
+    async def test_broadcast_device_status_skips_replaced_device(
+        self,
+        plugin: OwnTracksPlugin,
+        db: Any,
+    ) -> None:
+        """Should not broadcast a disconnect after the saved device row was replaced."""
+        from django.contrib.auth.models import User
+
+        from app.models import Device
+
+        owner = User.objects.create_user(username="owner_replaced_status", password="pass")
+        other = User.objects.create_user(username="other_replaced_status", password="pass")
+        device = Device.objects.create(device_id="phone_replaced_status", owner=owner)
+        device_pk = device.pk
+        device.delete()
+        Device.objects.create(device_id="phone_replaced_status", owner=other)
+        mock_layer = AsyncMock()
+        mock_layer.group_send = AsyncMock()
+
+        status_data = {
+            "device_id": "phone_replaced_status",
+            "device_pk": device_pk,
+            "owner_id": owner.pk,
+            "is_online": False,
+            "event": "device_offline",
+        }
+
+        with patch("app.mqtt.plugin.get_channel_layer_lazy", return_value=mock_layer):
+            await plugin._broadcast_device_status(status_data)
+
+        assert_that(mock_layer.group_send.call_count, equal_to(0))
 
     @pytest.mark.asyncio
     async def test_broadcast_device_status_no_channel_layer(
@@ -838,10 +873,21 @@ class TestBroadcastDeviceStatus:
         plugin: OwnTracksPlugin,
     ) -> None:
         """Should handle broadcast exceptions gracefully."""
+        from django.contrib.auth.models import User
+
+        from app.models import Device
+
+        owner = User.objects.create_user(username="owner_status_error", password="pass")
+        device = Device.objects.create(device_id="phone_status_error", owner=owner)
         mock_layer = AsyncMock()
         mock_layer.group_send = AsyncMock(side_effect=Exception("Connection broken"))
 
-        status_data = {"device_id": "user/phone", "is_online": False}
+        status_data = {
+            "device_id": "phone_status_error",
+            "device_pk": device.pk,
+            "owner_id": owner.pk,
+            "is_online": False,
+        }
 
         with patch("app.mqtt.plugin.get_channel_layer_lazy", return_value=mock_layer):
             # Should not raise

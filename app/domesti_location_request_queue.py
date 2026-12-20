@@ -6,10 +6,11 @@ import logging
 import queue
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Literal
 
+from django.db import close_old_connections
 from django.utils import timezone
 from rest_framework import status
 
@@ -18,10 +19,13 @@ from app.domesti_location_request import (
     LocationRequestBatchResult,
     LocationRequestError,
     LocationRequestResult,
+    _unrecorded_batch_cooldown_extra,
+    batch_mqtt_device_ids_ready,
     cooldown_until_for_device,
     cooldown_until_for_user,
     device_cooldown_seconds,
     device_for_user,
+    domesti_location_request_lock,
     location_request_rate_limits,
     mqtt_device_id_for_device,
     owned_devices_for_user,
@@ -48,6 +52,7 @@ class LocationRequestJob:
     geofence_id: str | None = None
     device_id: str | None = None
     mqtt_device_id: str | None = None
+    mqtt_device_ids: tuple[str, ...] | None = None
 
 
 class _LocationRequestQueueState:
@@ -67,7 +72,6 @@ class _LocationRequestQueueState:
 
 
 _state = _LocationRequestQueueState()
-_domesti_location_request_lock = threading.RLock()
 
 
 def set_inline_processing(enabled: bool) -> None:
@@ -146,14 +150,37 @@ def enqueue_batch_location_request(
         geofence_id=geofence_id,
     )
     if _state.inline_processing:
-        with _domesti_location_request_lock:
+        with domesti_location_request_lock():
             _reject_if_user_cooldown_active(config, cleaned_user_id, reason=reason)
+            ready_ids = batch_mqtt_device_ids_ready(
+                [mqtt_device_id_for_device(device) for device in devices],
+            )
+            if not ready_ids:
+                extra = _unrecorded_batch_cooldown_extra(devices)
+                extra.update(location_request_rate_limits(config))
+                raise LocationRequestError(
+                    "Device location request cooldown active",
+                    status_code=status.HTTP_409_CONFLICT,
+                    extra=extra,
+                )
+            job = replace(job, mqtt_device_ids=tuple(ready_ids))
         return _execute_batch_job(config, job)
 
-    mqtt_device_ids = [mqtt_device_id_for_device(device) for device in devices]
     requested_at = timezone.now()
-    with _domesti_location_request_lock:
+    with domesti_location_request_lock():
         _reject_if_user_cooldown_active(config, cleaned_user_id, reason=reason)
+        mqtt_device_ids = batch_mqtt_device_ids_ready(
+            [mqtt_device_id_for_device(device) for device in devices],
+        )
+        if not mqtt_device_ids:
+            extra = _unrecorded_batch_cooldown_extra(devices)
+            extra.update(location_request_rate_limits(config))
+            raise LocationRequestError(
+                "Device location request cooldown active",
+                status_code=status.HTTP_409_CONFLICT,
+                extra=extra,
+            )
+        job = replace(job, mqtt_device_ids=tuple(mqtt_device_ids))
         _state.pending_user_requested_at[cleaned_user_id] = requested_at
         _state.pending_user_in_flight.add(cleaned_user_id)
         # Hand off to the daemon worker; HTTP returns 202 without waiting for MQTT.
@@ -203,14 +230,14 @@ def enqueue_device_location_request(
         mqtt_device_id=mqtt_device_id,
     )
     if _state.inline_processing:
-        with _domesti_location_request_lock:
+        with domesti_location_request_lock():
             _reject_if_device_cooldown_active(config, mqtt_device_id)
             _reject_if_user_batch_in_flight(config, cleaned_user_id)
         return _execute_device_job(config, job)
 
     requested_at = timezone.now()
     cooldown_until = requested_at + timedelta(seconds=device_cooldown_seconds(config))
-    with _domesti_location_request_lock:
+    with domesti_location_request_lock():
         _reject_if_device_cooldown_active(config, mqtt_device_id)
         _reject_if_user_batch_in_flight(config, cleaned_user_id)
         _state.pending_device_cooldown_until[mqtt_device_id] = cooldown_until
@@ -302,7 +329,7 @@ def _reject_if_device_cooldown_active(
 
 
 def _clear_pending_for_job(job: LocationRequestJob) -> None:
-    with _domesti_location_request_lock:
+    with domesti_location_request_lock():
         if job.kind == "batch":
             _state.pending_user_requested_at.pop(job.user_id, None)
             _state.pending_user_in_flight.discard(job.user_id)
@@ -312,8 +339,6 @@ def _clear_pending_for_job(job: LocationRequestJob) -> None:
 
 
 def _worker_loop() -> None:
-    from django.db import close_old_connections
-
     while True:
         close_old_connections()
         job = _state.jobs.get()
@@ -344,18 +369,17 @@ def _worker_loop() -> None:
 
 
 def _process_batch_job(job: LocationRequestJob) -> LocationRequestBatchResult:
-    config = DomestiBotConfig.get_solo()
+    # HTTP handlers hold this lock across get_solo(). Take it for the worker read
+    # too, so that read cannot overlap a location-request config write.
+    with domesti_location_request_lock():
+        config = DomestiBotConfig.get_solo()
     return _execute_batch_job(config, job)
 
 
 def _process_device_job(job: LocationRequestJob) -> LocationRequestResult:
-    config = DomestiBotConfig.get_solo()
+    with domesti_location_request_lock():
+        config = DomestiBotConfig.get_solo()
     return _execute_device_job(config, job)
-
-
-def domesti_location_request_lock() -> threading.RLock:
-    """Process-wide lock serializing domesti-bot location request HTTP handling."""
-    return _domesti_location_request_lock
 
 
 def _execute_batch_job(
@@ -368,6 +392,7 @@ def _execute_batch_job(
         reason=job.reason,
         rule_id=job.rule_id,
         geofence_id=job.geofence_id,
+        mqtt_device_ids=None if job.mqtt_device_ids is None else list(job.mqtt_device_ids),
     )
 
 

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from datetime import timedelta
 from typing import Any, cast
+from unittest.mock import patch
 
 import pytest
+from django.db.utils import OperationalError
 from django.urls import URLPattern, URLResolver, get_resolver
 from django.utils import timezone
 from hamcrest import assert_that, equal_to, is_, not_
@@ -279,3 +281,25 @@ def test_the_request_location_permission_guards_only_the_two_request_location_vi
 
 def test_the_auth_check_permission_guards_only_the_auth_check_view() -> None:
     assert_that(_views_with_permission(DomestiRelayAuthCheckPermission), equal_to({"domesti-bot-auth-check"}))
+
+
+@pytest.mark.django_db
+def test_auth_check_retries_sqlite_config_lock(api_client: APIClient, db: Any) -> None:
+    _paired_v2()
+    calls = {"count": 0}
+    real_get_solo = DomestiBotConfig.get_solo
+
+    def locked_once() -> DomestiBotConfig:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise OperationalError("database table is locked")
+        return real_get_solo()
+
+    with (
+        patch.object(DomestiBotConfig, "get_solo", side_effect=locked_once),
+        patch("app.sqlite_lock_retry.time.sleep"),
+    ):
+        response = api_client.get(AUTH_CHECK_URL, headers=_headers(_K_OUT))
+
+    assert_that(response.status_code, equal_to(status.HTTP_200_OK))
+    assert_that(calls["count"] > 1, equal_to(True))

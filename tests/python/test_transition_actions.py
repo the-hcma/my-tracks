@@ -247,7 +247,7 @@ class TestTransitionActionRuleMatching:
         TransitionAction.objects.create(
             user=user, waypoint=wp, event='enter', email_address='e@example.com'
         )
-        with patch('app.notifications.send_transition_email') as mock_send:
+        with patch('app.mqtt.plugin.send_transition_email') as mock_send:
             save_transition_to_db({
                 'device': 'match-dev', 'event': 'enter', 'region_id': 'rid-match',
                 'description': 'Office', 'timestamp': timezone.now(),
@@ -259,7 +259,7 @@ class TestTransitionActionRuleMatching:
         TransitionAction.objects.create(
             user=user, waypoint=wp, event='enter', email_address='e@example.com'
         )
-        with patch('app.notifications.send_transition_email') as mock_send:
+        with patch('app.mqtt.plugin.send_transition_email') as mock_send:
             save_transition_to_db({
                 'device': 'match-dev', 'event': 'leave', 'region_id': 'rid-match',
                 'description': 'Office', 'timestamp': timezone.now(),
@@ -271,7 +271,7 @@ class TestTransitionActionRuleMatching:
         TransitionAction.objects.create(
             user=user, waypoint=None, event='any', email_address='e@example.com'
         )
-        with patch('app.notifications.send_transition_email') as mock_send:
+        with patch('app.mqtt.plugin.send_transition_email') as mock_send:
             save_transition_to_db({
                 'device': 'match-dev', 'event': 'enter', 'region_id': 'other-rid',
                 'description': 'Unknown', 'timestamp': timezone.now(),
@@ -286,7 +286,7 @@ class TestTransitionActionRuleMatching:
         TransitionAction.objects.create(
             user=user, waypoint=other_wp, event='any', email_address='e@example.com'
         )
-        with patch('app.notifications.send_transition_email') as mock_send:
+        with patch('app.mqtt.plugin.send_transition_email') as mock_send:
             save_transition_to_db({
                 'device': 'match-dev', 'event': 'enter', 'region_id': 'rid-match',
                 'description': 'Office', 'timestamp': timezone.now(),
@@ -299,7 +299,7 @@ class TestTransitionActionRuleMatching:
             user=user, waypoint=wp, event='any', email_address='e@example.com',
             is_active=False,
         )
-        with patch('app.notifications.send_transition_email') as mock_send:
+        with patch('app.mqtt.plugin.send_transition_email') as mock_send:
             save_transition_to_db({
                 'device': 'match-dev', 'event': 'enter', 'region_id': 'rid-match',
                 'description': 'Office', 'timestamp': timezone.now(),
@@ -311,7 +311,7 @@ class TestTransitionActionRuleMatching:
         TransitionAction.objects.create(
             user=user, waypoint=wp, event='any', email_address='e@example.com'
         )
-        with patch('app.notifications.send_transition_email', side_effect=Exception('SMTP down')):
+        with patch('app.mqtt.plugin.send_transition_email', side_effect=Exception('SMTP down')):
             result = save_transition_to_db({
                 'device': 'match-dev', 'event': 'enter', 'region_id': 'rid-match',
                 'description': 'Office', 'timestamp': timezone.now(),

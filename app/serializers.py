@@ -6,6 +6,7 @@ OwnTracks JSON payloads and model instances.
 """
 
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -76,6 +77,16 @@ class DeviceSerializer(serializers.ModelSerializer):
     def get_device_name(self, obj: Device) -> str:
         """Return canonical owner/device_id identifier."""
         return device_name_for(obj)
+
+
+@dataclass
+class HttpDevicePin:
+    """Device row chosen by the first lookup of one HTTP ingest request."""
+
+    created: bool = False
+    device_id: str = ""
+    owner_id: int | None = None
+    pk: int | None = None
 
 
 class LocationSerializer(serializers.ModelSerializer):
@@ -231,8 +242,10 @@ class LocationSerializer(serializers.ModelSerializer):
                 "Expected 'device_id', 'topic', or 'tid' field for device identification, got neither"
             )
 
-        # Get or create device
-        device, created = Device.objects.get_or_create(device_id=device_id, defaults={"name": f"Device {device_id}"})
+        # Get or create device, keeping the row chosen by the first lookup.
+        device_pin = self.context.get("device_pin")
+        pin = device_pin if isinstance(device_pin, HttpDevicePin) else None
+        device, created = load_http_device(device_id, pin)
 
         # Always log device connections (special case - always appears)
         client_ip = self.context.get("client_ip", "unknown")
@@ -530,3 +543,93 @@ class DeviceShareSerializer(serializers.ModelSerializer):
         model = DeviceShare
         fields = ["id", "device_id", "device_name", "shared_with_id", "created_at"]
         read_only_fields = fields
+
+
+def load_http_device(device_id: str, pin: HttpDevicePin | None) -> tuple[Device, bool]:
+    """Return the device row for this HTTP ingest, pinning that row across retries."""
+    if pin is not None and pin.pk is not None:
+        device = _reload_pinned_http_device(device_id, pin)
+        return _lock_http_device(device, device_id=device_id, pin=pin), pin.created
+
+    device, created = Device.objects.select_related("owner").get_or_create(
+        device_id=device_id,
+        defaults={"name": f"Device {device_id}"},
+    )
+    if pin is not None:
+        pin.created = created
+        pin.device_id = device.device_id
+        pin.owner_id = device.owner_id
+        pin.pk = device.pk
+    return _lock_http_device(device, device_id=device_id, pin=pin), created
+
+
+def _device_after_http_pin_gone(device_id: str, pin: HttpDevicePin) -> Device:
+    """Recover a rolled-back create, or reject a missing or foreign device row."""
+    matches = list(Device.objects.select_related("owner").filter(device_id=device_id))
+    if not matches:
+        if not pin.created:
+            msg = f"Expected device pk={pin.pk} to still exist, got no row for device_id={device_id!r}"
+            raise serializers.ValidationError(msg)
+        device, created = Device.objects.select_related("owner").get_or_create(
+            device_id=device_id,
+            defaults={"name": f"Device {device_id}"},
+        )
+        pin.created = created
+        pin.device_id = device.device_id
+        pin.owner_id = device.owner_id
+        pin.pk = device.pk
+        return device
+    if pin.created and len(matches) == 1 and matches[0].owner_id == pin.owner_id:
+        device = matches[0]
+        pin.created = False
+        pin.device_id = device.device_id
+        pin.owner_id = device.owner_id
+        pin.pk = device.pk
+        return device
+    owners = ", ".join(str(device.owner_id) for device in matches)
+    msg = f"Expected device pk={pin.pk} to still exist, got device_id={device_id!r} owner_id={owners}"
+    raise serializers.ValidationError(msg)
+
+
+def _lock_http_device(device: Device, *, device_id: str, pin: HttpDevicePin | None) -> Device:
+    """Hold the HTTP device row and reject an identity change before the insert."""
+    try:
+        locked = Device.objects.select_for_update(of=("self",)).select_related("owner").get(pk=device.pk)
+    except Device.DoesNotExist as exc:
+        msg = f"Expected device pk={device.pk} to still exist, got no row for device_id={device_id!r}"
+        raise serializers.ValidationError(msg) from exc
+    expected_device_id = pin.device_id if pin is not None and pin.device_id else device_id
+    expected_owner_id = pin.owner_id if pin is not None and pin.pk is not None else device.owner_id
+    if locked.device_id != device_id or locked.device_id != expected_device_id or locked.owner_id != expected_owner_id:
+        msg = (
+            f"Expected device pk={device.pk} device_id={expected_device_id!r} owner_id={expected_owner_id}, "
+            f"got device_id={locked.device_id!r} owner_id={locked.owner_id}"
+        )
+        raise serializers.ValidationError(msg)
+    return locked
+
+
+def _reload_pinned_http_device(device_id: str, pin: HttpDevicePin) -> Device:
+    """Reload the pinned device row, recovering only an equivalent replacement."""
+    if pin.pk is None:
+        msg = f"Expected a pinned device primary key, got none for device_id={device_id!r}"
+        raise serializers.ValidationError(msg)
+    try:
+        device = Device.objects.select_related("owner").get(pk=pin.pk)
+    except Device.DoesNotExist:
+        return _device_after_http_pin_gone(device_id, pin)
+    if device.device_id != pin.device_id or device.device_id != device_id:
+        if pin.created:
+            return _device_after_http_pin_gone(device_id, pin)
+        msg = (
+            f"Expected device pk={pin.pk} device_id={pin.device_id!r} owner_id={pin.owner_id}, "
+            f"got device_id={device.device_id!r} owner_id={device.owner_id}"
+        )
+        raise serializers.ValidationError(msg)
+    if device.owner_id != pin.owner_id:
+        msg = (
+            f"Expected device pk={pin.pk} device_id={pin.device_id!r} owner_id={pin.owner_id}, "
+            f"got device_id={device.device_id!r} owner_id={device.owner_id}"
+        )
+        raise serializers.ValidationError(msg)
+    return device

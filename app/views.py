@@ -15,6 +15,7 @@ from asgiref.sync import async_to_sync
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.db.models import QuerySet
+from django.db.transaction import atomic as db_atomic
 from django.http import HttpResponse as DjangoHttpResponse
 from django.utils import timezone
 from django.utils.decorators import method_decorator
@@ -38,7 +39,10 @@ from tiny_pki import (
 
 from .apps import get_mqtt_broker, is_mqtt_degraded
 from .auth import CommandApiKeyAuthentication, CsrfExemptSessionAuthentication
+from .domesti_location_request_lock import sqlite_domesti_location_request_lock
+from .ip import get_http_client_ip
 from .location_display import location_network_vac_log_fragment_from_mapping
+from .location_latest import preserve_location_received_at
 from .location_report import location_report_log_fragment_from_mapping
 from .models import (
     CertificateAuthority,
@@ -69,11 +73,14 @@ from .serializers import (
     FriendRequestSerializer,
     FriendSerializer,
     FriendUserSearchSerializer,
+    HttpDevicePin,
     LocationSerializer,
     ServerCertificateSerializer,
     UserProfileSerializer,
     UserSerializer,
+    load_http_device,
 )
+from .sqlite_lock_retry import retry_on_sqlite_lock, sqlite_short_busy_timeout
 from .utils import extract_device_id
 
 logger = logging.getLogger(__name__)
@@ -209,8 +216,6 @@ class LocationViewSet(viewsets.ModelViewSet):
         Raises:
             ValidationError: If payload is invalid
         """
-        from app.ip import get_http_client_ip
-
         client_ip = get_http_client_ip(request.META) or "unknown"
 
         logger.info("[http] Incoming location request from: %s", client_ip)
@@ -233,21 +238,33 @@ class LocationViewSet(viewsets.ModelViewSet):
             }
 
             device_id = extract_device_id(field_name_to_value)
+            device_pin = HttpDevicePin()
 
+            def store_non_location_message() -> tuple[Device | None, bool]:
+                stored_device: Device | None = None
+                created = False
+                with (
+                    sqlite_short_busy_timeout(),
+                    sqlite_domesti_location_request_lock(),
+                    db_atomic(),  # type: ignore[reportGeneralTypeIssues]
+                ):
+                    if device_id:
+                        stored_device, created = load_http_device(device_id, device_pin)
+                    OwnTracksMessage.objects.create(
+                        device=stored_device,
+                        message_type=msg_type,
+                        payload=field_name_to_value,
+                        ip_address=client_ip,
+                    )
+                return stored_device, created
+
+            device, created = retry_on_sqlite_lock(store_non_location_message)
             if device_id:
-                device, created = Device.objects.get_or_create(
-                    device_id=device_id, defaults={"name": f"Device {device_id}"}
-                )
                 # Always log device connections (special case - always appears)
                 if created:
                     logger.info("New device connected: %s from %s", device_id, client_ip)
                 else:
                     logger.debug("Device reconnected: %s from %s", device_id, client_ip)
-
-            # Store the message
-            OwnTracksMessage.objects.create(
-                device=device, message_type=msg_type, payload=field_name_to_value, ip_address=client_ip
-            )
 
             # OwnTracks expects an empty JSON array response
             return Response([], status=status.HTTP_200_OK)
@@ -263,11 +280,39 @@ class LocationViewSet(viewsets.ModelViewSet):
                 field_name_to_value["device_id"] = device_id
                 logger.info("[http] Extracted device_id '%s' from request data", device_id)
 
-        serializer = self.get_serializer(data=field_name_to_value, context={"client_ip": client_ip})
-        serializer.is_valid(raise_exception=True)
-        self.perform_create(serializer)
+        device_pin = HttpDevicePin()
+        received_at = timezone.now()
 
-        location_data = serializer.data
+        def store_location() -> tuple[Location, dict[str, Any]]:
+            serializer = self.get_serializer(
+                data=field_name_to_value,
+                context={"client_ip": client_ip, "device_pin": device_pin},
+            )
+            with (
+                sqlite_short_busy_timeout(),
+                sqlite_domesti_location_request_lock(),
+                db_atomic(),  # type: ignore[reportGeneralTypeIssues]
+            ):
+                serializer.is_valid(raise_exception=True)
+                previous_latest_id = None
+                if device_pin.pk is not None:
+                    previous_latest_id = (
+                        Device.objects.filter(pk=device_pin.pk).values_list("latest_location_id", flat=True).first()
+                    )
+                self.perform_create(serializer)
+                location = serializer.instance
+                if location is None:
+                    msg = "Expected saved location, got None"
+                    raise RuntimeError(msg)
+                preserve_location_received_at(
+                    location,
+                    received_at,
+                    previous_latest_id=previous_latest_id,
+                )
+                stored = cast(dict[str, Any], serializer.data)
+            return location, stored
+
+        location, location_data = retry_on_sqlite_lock(store_location)
 
         logger.info(
             "[http] Location saved: id=%s, device=%s%s",
@@ -287,7 +332,7 @@ class LocationViewSet(viewsets.ModelViewSet):
                 location_data.get("device_name"),
             )
             broadcast_device_event_sync(
-                serializer.instance.device,
+                cast(Device, location.device),
                 message_type="location_update",
                 data=location_data,
             )

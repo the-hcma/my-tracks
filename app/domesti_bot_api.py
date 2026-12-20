@@ -46,6 +46,7 @@ from app.domesti_location_request_queue import (
 )
 from app.domesti_relay_keys import PROTOCOL_VERSION_SPLIT
 from app.models import Device, DomestiBotConfig
+from app.sqlite_lock_retry import retry_on_sqlite_lock
 
 
 def _request_data_as_str_dict(request: Request) -> dict[str, Any]:
@@ -97,7 +98,7 @@ class DomestiBotAuthCheckView(APIView):
     permission_classes = [DomestiRelayAuthCheckPermission]
 
     def get(self, request: Request) -> Response:
-        config = DomestiBotConfig.get_solo()
+        config = retry_on_sqlite_lock(DomestiBotConfig.get_solo)
         return Response(
             {
                 "ok": True,
@@ -131,6 +132,17 @@ class DomestiBotPairView(APIView):
                     domesti_base_url=str(data.get("domesti_base_url", "") or ""),
                 )
                 config = locked
+            # Log after commit. The log write takes the location-request lock,
+            # and a request that already holds that lock retries the config
+            # read. Logging inside the pairing transaction would keep the
+            # writer lock until that request exhausts its retries.
+            log_pairing_activity(
+                config,
+                success=True,
+                domesti_base_url=str(config.domesti_base_url),
+                user_location_test_url=str(config.user_location_test_url),
+                user_location_update_url=str(config.user_location_update_url),
+            )
         except PairingIdInUseError as exc:
             return Response({"errors": [str(exc)]}, status=status.HTTP_409_CONFLICT)
         except ValueError as exc:
