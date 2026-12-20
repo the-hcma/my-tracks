@@ -1781,6 +1781,12 @@
                         <input type="email" id="smtp_from_address" name="smtp_from_address" value="{{ smtp_config.from_address|default:'' }}" placeholder="noreply@{% if public_domain %}{{ public_domain }}{% else %}example.com{% endif %}">
                     </div>
                 </div>
+                <div class="form-row">
+                    <div class="form-group full-width">
+                        <label for="smtp_from_display_name">From Display Name <span class="muted">(optional)</span></label>
+                        <input type="text" id="smtp_from_display_name" name="smtp_from_display_name" value="{{ smtp_config.from_display_name|default:'' }}" placeholder="{{ smtp_default_display_name }}" maxlength="255">
+                    </div>
+                </div>
             </form>
 
             <form method="post" id="smtp-reset-form" onsubmit="return confirm('This will permanently delete all SMTP settings, including the stored password. Continue?')">
@@ -1811,6 +1817,17 @@
             {% endif %}
 
             <script>
+            function smtpFormSnapshot() {
+                return [
+                    document.getElementById('smtp_host').value.trim(),
+                    document.getElementById('smtp_port').value,
+                    document.getElementById('smtp_username').value.trim(),
+                    document.getElementById('smtp_password').value,
+                    document.getElementById('smtp_from_address').value.trim(),
+                    document.getElementById('smtp_from_display_name').value.trim(),
+                ].join('\0');
+            }
+
             function smtpSetResult(ok, msg) {
                 var container = document.getElementById('smtp-test-result');
                 window.showMessage(container, ok ? 'success' : 'error', msg);
@@ -1829,8 +1846,11 @@
                 }
                 const btn = this;
                 const saveBtn = document.getElementById('smtp-save-btn');
+                const testedSettings = smtpFormSnapshot();
                 btn.disabled = true;
                 btn.textContent = 'Sending\u2026';
+                saveBtn.disabled = true;
+                saveBtn.title = 'Send a successful test email first';
                 document.getElementById('smtp-test-result').innerHTML = '';
                 const params = new URLSearchParams({
                     to: to,
@@ -1839,6 +1859,7 @@
                     username: document.getElementById('smtp_username').value.trim(),
                     password: document.getElementById('smtp_password').value,
                     from_address: document.getElementById('smtp_from_address').value.trim(),
+                    from_display_name: document.getElementById('smtp_from_display_name').value.trim(),
                 });
                 fetch('{% url "web_ui:smtp_test" %}', {
                     method: 'POST',
@@ -1850,7 +1871,11 @@
                 })
                 .then(r => r.json())
                 .then(data => {
-                    if (data.ok) {
+                    if (data.ok && smtpFormSnapshot() !== testedSettings) {
+                        smtpSetResult(false, 'Settings changed while the test was running. Send another test email.');
+                        saveBtn.disabled = true;
+                        saveBtn.title = 'Send a successful test email first';
+                    } else if (data.ok) {
                         smtpSetResult(true, '\u2713 Test email sent \u2014 you can now save the settings.');
                         saveBtn.disabled = false;
                         saveBtn.title = '';
@@ -1868,7 +1893,7 @@
             });
 
             // Re-disable Save when any field changes (force re-test)
-            ['smtp_host', 'smtp_port', 'smtp_username', 'smtp_password', 'smtp_from_address'].forEach(function(id) {
+            ['smtp_host', 'smtp_port', 'smtp_username', 'smtp_password', 'smtp_from_address', 'smtp_from_display_name'].forEach(function(id) {
                 var el = document.getElementById(id);
                 if (el) el.addEventListener('change', function() {
                     var sb = document.getElementById('smtp-save-btn');

@@ -57,6 +57,7 @@ from app.notifications import (
     _append_footer,
     _build_email,
     build_smtp_backend,
+    default_from_display_name,
     get_smtp_backend,
     send_test_email,
     send_test_email_via_backend,
@@ -956,8 +957,11 @@ def admin_panel(request: HttpRequest) -> HttpResponse:
             username = str(request.POST.get("smtp_username", "")).strip()
             password_raw = request.POST.get("smtp_password", "")
             from_address = str(request.POST.get("smtp_from_address", "")).strip()
+            from_display_name = str(request.POST.get("smtp_from_display_name", "")).strip()
 
-            if not host:
+            if "\n" in from_display_name or "\r" in from_display_name:
+                context["smtp_error"] = "Display name cannot contain line breaks."
+            elif not host:
                 context["smtp_error"] = "Host is required."
             else:
                 try:
@@ -971,17 +975,19 @@ def admin_panel(request: HttpRequest) -> HttpResponse:
                     config.use_tls = use_tls
                     config.use_ssl = use_ssl
                     config.from_address = from_address
+                    config.from_display_name = from_display_name
                     if password_raw:
                         config.encrypted_password = pki_encrypt_private_key(password_raw.encode())
                     config.save()
                     logger.info(
                         "[http] Admin '%s' saved SMTP config: host=%s port=%s username=%s "
-                        "from=%s use_tls=%s use_ssl=%s",
+                        "from=%s display_name=%s use_tls=%s use_ssl=%s",
                         request.user.username,
                         host,
                         port,
                         username or "(none)",
                         from_address,
+                        from_display_name or "(default)",
                         use_tls,
                         use_ssl,
                     )
@@ -1073,6 +1079,7 @@ def admin_panel(request: HttpRequest) -> HttpResponse:
             _ephemeral.port = 587
         _ephemeral.username = username
         _ephemeral.from_address = from_address
+        _ephemeral.from_display_name = from_display_name
         if password_raw:
             _ephemeral.encrypted_password = pki_encrypt_private_key(password_raw.encode())
         context["smtp_config"] = _ephemeral
@@ -1090,6 +1097,7 @@ def admin_panel(request: HttpRequest) -> HttpResponse:
     context["hostname"] = admin_info.hostname
     context["public_domain"] = settings.PUBLIC_DOMAIN
     context["smtp_configured"] = SmtpConfig.get() is not None
+    context["smtp_default_display_name"] = default_from_display_name()
 
     context["location_quality"] = LocationQualitySettings.get_solo()
 
@@ -1135,6 +1143,7 @@ def action_test(request: HttpRequest) -> JsonResponse:
             ),
             to=[action.email_address],
             from_email=str(config.from_address),
+            from_display_name=str(config.from_display_name),
         )
         msg.body = _append_footer(msg.body, sent_at=ts_str, sent_by=sent_by)
         backend.send_messages([msg])
@@ -1166,6 +1175,7 @@ def smtp_test(request: HttpRequest) -> JsonResponse:
         from_address = str(request.POST.get("from_address", "")).strip() or (
             f"noreply@{settings.PUBLIC_DOMAIN}" if settings.PUBLIC_DOMAIN else "noreply@my-tracks"
         )
+        from_display_name = str(request.POST.get("from_display_name", "")).strip()
         try:
             port = int(port_raw)
         except ValueError:
@@ -1205,7 +1215,7 @@ def smtp_test(request: HttpRequest) -> JsonResponse:
             to,
         )
         try:
-            send_test_email_via_backend(to, backend, from_address, server_names)
+            send_test_email_via_backend(to, backend, from_address, server_names, from_display_name=from_display_name)
             request.session["smtp_last_test_recipient"] = to
             return JsonResponse({"ok": True})
         except Exception as e:

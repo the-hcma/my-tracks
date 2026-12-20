@@ -4,9 +4,10 @@
 import json
 import re
 from datetime import date, timedelta
+from email.utils import parseaddr
 from pathlib import Path
 from typing import Any, cast
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import netifaces
 import pytest
@@ -30,6 +31,7 @@ from hamcrest import (
 )
 from rest_framework import status
 
+from app.models import SmtpConfig, TransitionAction
 from app.pki import DEFAULT_KEY_SIZE, ISSUABLE_KEY_SIZES, MIN_KEY_SIZE
 
 
@@ -2894,6 +2896,31 @@ class TestProfileTransitions:
 
 
 @pytest.mark.django_db
+class TestActionTestEmail:
+    """Tests for the automation-rule test email endpoint."""
+
+    def test_action_test_uses_saved_display_name(self, logged_in_client: Client, user: User) -> None:
+        """POST action-test sends the saved From display name and a bare envelope address."""
+        action = TransitionAction.objects.create(user=user, event="any", email_address="notify@example.com")
+        SmtpConfig(
+            host="smtp.example.com",
+            port=587,
+            from_address="noreply@example.com",
+            from_display_name="Saved Tracks",
+        ).save()
+        backend = MagicMock()
+        with patch("web_ui.views.get_smtp_backend", return_value=backend):
+            response = logged_in_client.post("/geofences/action-test/", {"action_id": str(action.pk)})
+
+        assert_that(response.status_code, equal_to(status.HTTP_200_OK))
+        assert_that(json.loads(response.content)["ok"], equal_to(True))
+        (messages,) = backend.send_messages.call_args.args
+        display_name, envelope = parseaddr(messages[0].from_email)
+        assert_that(display_name, equal_to("Saved Tracks"))
+        assert_that(envelope, equal_to("noreply@example.com"))
+
+
+@pytest.mark.django_db
 class TestAdminPanelSmtp:
     """Tests for the SMTP configuration section of the admin panel."""
 
@@ -2904,6 +2931,8 @@ class TestAdminPanelSmtp:
         content = response.content.decode("utf-8")
         assert_that(content, contains_string("SMTP Settings"))
         assert_that(content, contains_string("Send test email"))
+        assert_that(content, contains_string("From Display Name"))
+        assert_that(content, contains_string("smtp_from_display_name"))
 
     def test_save_smtp_creates_config(self, admin_logged_in_client: Client) -> None:
         """POST save_smtp with valid data creates SmtpConfig and shows success."""
@@ -2918,6 +2947,7 @@ class TestAdminPanelSmtp:
                 "smtp_username": "user@example.com",
                 "smtp_password": "secret",
                 "smtp_from_address": "noreply@example.com",
+                "smtp_from_display_name": "My Tracks (example.com)",
             },
         )
         assert_that(response.status_code, equal_to(status.HTTP_200_OK))
@@ -2927,6 +2957,7 @@ class TestAdminPanelSmtp:
         assert_that(config.host, equal_to("smtp.example.com"))
         assert_that(config.port, equal_to(587))
         assert_that(config.from_address, equal_to("noreply@example.com"))
+        assert_that(config.from_display_name, equal_to("My Tracks (example.com)"))
         assert_that(bool(config.encrypted_password), equal_to(True))
 
     def test_save_smtp_updates_existing(self, admin_logged_in_client: Client) -> None:
@@ -3002,6 +3033,24 @@ class TestAdminPanelSmtp:
         assert_that(response.status_code, equal_to(status.HTTP_200_OK))
         assert_that(response.content.decode(), contains_string("Host is required."))
 
+    def test_save_smtp_rejects_display_name_line_breaks(self, admin_logged_in_client: Client) -> None:
+        """POST save_smtp rejects a From display name that contains a line break."""
+        response = admin_logged_in_client.post(
+            "/admin-panel/",
+            {
+                "form_type": "save_smtp",
+                "smtp_host": "smtp.example.com",
+                "smtp_port": "587",
+                "smtp_username": "",
+                "smtp_password": "",
+                "smtp_from_address": "noreply@example.com",
+                "smtp_from_display_name": "My Tracks\nBcc: attacker@example.com",
+            },
+        )
+        assert_that(response.status_code, equal_to(status.HTTP_200_OK))
+        assert_that(response.content.decode(), contains_string("Display name cannot contain line breaks."))
+        assert_that(SmtpConfig.get(), equal_to(None))
+
     def test_save_smtp_without_from_address(self, admin_logged_in_client: Client) -> None:
         """POST with blank from_address is now allowed (from address is optional)."""
         response = admin_logged_in_client.post(
@@ -3017,6 +3066,9 @@ class TestAdminPanelSmtp:
         )
         assert_that(response.status_code, equal_to(status.HTTP_200_OK))
         assert_that(response.content.decode(), contains_string("SMTP settings saved."))
+        config = SmtpConfig.get()
+        assert_that(config, not_none())
+        assert_that(cast(SmtpConfig, config).from_display_name, equal_to(""))
 
     def test_smtp_test_no_config(self, admin_logged_in_client: Client) -> None:
         """POST smtp-test/ with no config returns ok=false."""
@@ -3199,11 +3251,13 @@ class TestAdminPanelSmtp:
                     "username": "",
                     "password": "",
                     "from_address": "noreply@hcma.info",
+                    "from_display_name": "Garage Tracks",
                 },
             )
         data = json.loads(response.content)
         assert_that(data["ok"], equal_to(True))
         assert_that(mock_send.called, equal_to(True))
+        assert_that(mock_send.call_args.kwargs["from_display_name"], equal_to("Garage Tracks"))
         from app.models import SmtpConfig
 
         assert_that(SmtpConfig.get(), equal_to(None))
@@ -3362,7 +3416,9 @@ class TestAdminPanelSmtp:
 
         assert_that(len(sent_messages), equal_to(1))
         assert_that(sent_messages[0].body, contains_string("mytracks.example.com"))
-        assert_that(sent_messages[0].from_email, equal_to("noreply@my-tracks"))
+        display_name, envelope = parseaddr(sent_messages[0].from_email)
+        assert_that(envelope, equal_to("noreply@my-tracks"))
+        assert_that(display_name, equal_to("My Tracks (mytracks.example.com)"))
         assert_that(sent_messages[0].reply_to, equal_to(["mytracks-no-reply@mytracks.example.com"]))
 
     def test_reset_smtp_deletes_config(self, admin_logged_in_client: Client) -> None:
@@ -3433,4 +3489,6 @@ class TestAdminPanelSmtp:
     def test_save_smtp_button_initially_disabled(self, admin_logged_in_client: Client) -> None:
         """Save button always starts disabled — enabled only after a successful test via JS."""
         response = admin_logged_in_client.get("/admin-panel/")
-        assert_that(response.content.decode(), contains_string('id="smtp-save-btn" disabled'))
+        content = response.content.decode()
+        assert_that(content, contains_string('id="smtp-save-btn" disabled'))
+        assert_that(content, contains_string("Settings changed while the test was running. Send another test email."))

@@ -1,6 +1,7 @@
 """Tests for Phase 10 Step 2: TransitionAction model and email firing."""
 # pyright: reportMissingParameterType=none
 # pyright: reportUnknownParameterType=none
+from email.utils import parseaddr
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -8,6 +9,7 @@ from django.conf import settings
 from django.contrib.auth.models import User
 from django.test import Client
 from django.utils import timezone
+from hamcrest import assert_that, equal_to
 
 from app.models import (Device, SmtpConfig, Transition, TransitionAction,
                         Waypoint)
@@ -83,7 +85,8 @@ class TestSendTransitionEmail:
         )
         SmtpConfig.objects.create(
             pk=1, host='smtp.example.com', port=587,
-            from_address='noreply@example.com', use_tls=True,
+            from_address='noreply@example.com', from_display_name='Garage Tracks',
+            use_tls=True,
         )
         return user, device, wp, transition, action
 
@@ -107,7 +110,9 @@ class TestSendTransitionEmail:
                 mock_msg_cls.return_value = MagicMock()
                 send_transition_email(transition, action)
         assert mock_msg_cls.call_args[1]['to'] == ['notify@example.com']
-        assert mock_msg_cls.call_args[1]['from_email'] == 'noreply@example.com'
+        display_name, envelope = parseaddr(mock_msg_cls.call_args[1]['from_email'])
+        assert_that(display_name, equal_to('Garage Tracks'))
+        assert_that(envelope, equal_to('noreply@example.com'))
 
     def test_skips_send_when_no_smtp_config(self, setup) -> None:
         from app.notifications import send_transition_email
