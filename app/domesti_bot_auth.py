@@ -9,6 +9,7 @@ from rest_framework.request import Request
 from rest_framework.views import APIView
 
 from app.models import DomestiBotConfig
+from app.sqlite_lock_retry import retry_on_sqlite_lock
 
 DOMESTI_API_KEY_HEADER = "X-Domesti-Api-Key"
 DOMESTI_PAIRING_ID_HEADER = "X-Domesti-Pairing-Id"
@@ -34,7 +35,7 @@ class DomestiRelayApiKeyPermission(BasePermission):
 
     def has_permission(self, request: Request, view: APIView) -> bool:
         del view
-        config = DomestiBotConfig.get_solo()
+        config = retry_on_sqlite_lock(DomestiBotConfig.get_solo)
         if not config.is_paired:
             self.message = "Not paired"
             return False
@@ -63,7 +64,7 @@ class DomestiRelayAuthCheckPermission(BasePermission):
         provided_key = str(request.headers.get(DOMESTI_API_KEY_HEADER, "")).strip()
         if not provided_key:
             return False
-        config = DomestiBotConfig.get_solo()
+        config = retry_on_sqlite_lock(DomestiBotConfig.get_solo)
         pairing_id = str(request.headers.get(DOMESTI_PAIRING_ID_HEADER, "")).strip()
         if pairing_id and config.pending_outbound_key_matches(provided_key, pairing_id):
             request.auth_check_key = "pending"  # type: ignore[attr-defined]

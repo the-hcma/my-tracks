@@ -370,7 +370,7 @@ async def test_mqtt_handle_location_triggers_relay(owner: User, device: Device) 
     with (
         patch("app.mqtt.plugin.save_location_to_db", return_value=serialized),
         patch("app.mqtt.plugin.Location.objects.select_related", return_value=mock_qs),
-        patch("app.domesti_relay.relay_location_to_domesti_bot") as mock_relay,
+        patch("app.mqtt.plugin.relay_location_to_domesti_bot") as mock_relay,
         patch.object(plugin, "_broadcast_location", AsyncMock()),
     ):
         await plugin._handle_location(payload)

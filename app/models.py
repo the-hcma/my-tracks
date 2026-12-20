@@ -40,6 +40,11 @@ class Device(models.Model):
     last_location_at = models.DateTimeField(
         null=True, blank=True, help_text="Last time a GPS location update was received from this device"
     )
+    last_lwt_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Activity time of the latest MQTT disconnect stored for this device",
+    )
     is_online = models.BooleanField(
         default=False,  # type: ignore[reportArgumentType]  # django-stubs issue
         help_text="Whether the device is currently connected via MQTT",
