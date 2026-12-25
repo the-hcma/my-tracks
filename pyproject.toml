@@ -36,7 +36,7 @@ dependencies = [
     "pytest-django>=4.14.0",
     "pytest-cov>=7.1.0",
     "pytest-asyncio>=1.5.0",
-    "shellcheck-py>=0.11.0.1",
+    "shellcheck-py>=0.12.0.1",
     "pip-audit>=2.10.1",
     "idna>=3.22",
     "certifi>=2026.11.20",
@@ -61,7 +61,7 @@ dependencies = [
     "pyyaml>=6.0.5",
     "transitions==0.9.3",
     "ruff>=0.17.7",
-    "asgiref>=3.13.0",
+    "asgiref>=3.14.0",
     "annotated-doc>=0.0.7",
     "sqlparse>=0.6.1",
     "tiny-pki==2.0.0",
@@ -128,7 +128,7 @@ dev = [
     "time-machine>=3.6.0",
     "ruff>=0.17.7",
     "pyright>=1.1.414",
-    "shellcheck-py>=0.11.0.1",
+    "shellcheck-py>=0.12.0.1",
     "pip-audit>=2.10.1",
 ]
 
